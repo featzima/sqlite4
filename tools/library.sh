@@ -1,6 +1,7 @@
 #!/bin/bash
 # tools/library.sh PLATFORM...: builds the C library that apps link, from the code that the proof of tests/calls is
-# about. A platform is macos, android or ios. Without one it only makes the C code. First run: tools/native.sh calls
+# about. A platform is macos, android or ios. Without one it only makes the C code. First run: tools/native.sh calls, or only
+# tools/mir.sh calls
 #
 # build/library/sqlite4.c is the library as C, and crates/capi/sqlite4.h its header. Each platform's folder has the
 # library in the form that its apps want, and `codec`, the program of tests/calls, which tests it there.

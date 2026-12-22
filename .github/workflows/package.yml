@@ -48,7 +48,7 @@ jobs:
           cc -O2 -o build/sqlite3 $source/shell.c $source/sqlite3.c -lm
           echo "SQLITE3=$PWD/build/sqlite3" >> "$GITHUB_ENV"
 
-      - run: dart pub get
+      - run: dart pub get --no-example # The example needs Flutter.
       - run: dart format --output none --set-exit-if-changed hook lib test
       - run: dart analyze --fatal-infos hook lib test
       - run: dart test

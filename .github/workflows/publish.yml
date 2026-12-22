@@ -45,5 +45,5 @@ jobs:
           grep -qx "version: ${GITHUB_REF_NAME#v}" pubspec.yaml
           [ "$(find native -name 'libsqlite4.*' | wc -l)" -eq 7 ]
 
-      - run: dart pub get
+      - run: dart pub get --no-example # The example needs Flutter.
       - run: dart pub publish --force

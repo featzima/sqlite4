@@ -40,5 +40,5 @@ jobs:
 
       - name: Check that the Dart package has the proven code
         run: |
-          tools/native.sh calls
+          tools/mir.sh calls
           tools/package.sh --check

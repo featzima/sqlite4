@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/package.sh [--check]: puts the C code of the library into the Dart package, or checks that the package has it.
 #
-# The code comes from what the proof of tests/calls is about. First run: tools/native.sh calls
+# The code comes from what the proof of tests/calls is about. First run: tools/mir.sh calls
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tools/library.sh > /dev/null

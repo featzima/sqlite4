@@ -24,7 +24,7 @@ fi
 built=build/rattle/rattle/build/rattle
 if [ ! -f $built ]; then
   mkdir -p "$(dirname $built)"
-  curl -fsSL "$archive" | tar -xOf - rattle-x86_64-linux/bin/rattle > $built.part
+  curl -fsSL "$archive" | tar --zstd -xOf - rattle-x86_64-linux/bin/rattle > $built.part
   chmod +x $built.part
   mv $built.part $built
 fi
