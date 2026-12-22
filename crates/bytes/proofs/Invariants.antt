@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.crate.given use read_number-given, write_number-given
+from Rattle.bytes.specs use splice
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from RattleGenerated.Prelude use length, ◌≡◌
+
+-- The last bytes are written already.
+abbrev pub write_number {𝓁} : write_number-given {𝓁, _}
+write_number = record {
+  loop-place = λ now.
+    (now.args.start ≤ now.place) × (now.place ≤ now.end)
+    × (now.left ≡ now.args.number / 2 ^ (8 * (now.end - now.place)))
+    × (now.bytes.old ≡ splice now.place (big_endian (now.end - now.place) now.args.number) now.args.bytes.old);
+  loop-place-measure = λ now. now.place - now.args.start;
+}
+
+abbrev pub read_number {𝓁} : read_number-given {𝓁, _}
+read_number = record {
+  loop-byte = λ now.
+    (now.number * 256 ^ length now.byte-iterator + of_big_endian now.byte-iterator ≡ of_big_endian now.bytes.now)
+    × (now.number < 256 ^ (length now.bytes.now - length now.byte-iterator))
+    × (length now.byte-iterator ≤ length now.bytes.now);
+}

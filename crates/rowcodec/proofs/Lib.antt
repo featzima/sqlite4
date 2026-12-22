@@ -1,0 +1,154 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Writing
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.bytes.specs.Lemmas.Splice use splice-nil, splice_next
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.rowcodec.crate.needs use
+    reading-integer-returns-goal, reading-read_columns-index-header-requires-goal,
+    reading-read_columns-loop-left-preserved-goal, writing-write-returns-clause-wrote-goal,
+    writing-write_content-returns-clause-wrote-goal, writing-write_contents-loop-value-preserved-goal,
+    writing-write_contents-returns-clause-wrote-goal, writing-write_types-loop-value-preserved-goal,
+    writing-write_types-returns-clause-wrote-goal
+from Rattle.rowcodec.crate.proofs.Writing use writes_any, writes_short
+from Rattle.rowcodec.specs use
+    columns, content, content_size, contents, encode, header_size, longest, type_of, types, value
+from Rattle.rowcodec.specs.Lemmas.Columns use behind, behind_one_more, one_column
+from Rattle.rowcodec.specs.Lemmas.Signs use shifted_back
+from Rattle.rowcodec.specs.Lemmas.Sizes use length-contents
+from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint
+from Rattle.varint.specs.Lemmas.Bounds use read-bounds
+from Rattle.varint.specs.Lemmas.Size use length-encode
+from RattleGenerated.Prelude use Option, Some, [], drop, inl, inr, length, refl, take, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use set
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil)
+
+-- ---- Reading
+
+pub reading-read_columns-index-header-requires {𝓁} : reading-read_columns-index-header-requires-goal {𝓁}
+reading-read_columns-index-header-requires known =
+    (read-bounds known.loop-left.header.now known.in-Some.field-0.0 known.in-Some.field-0.1
+        (sym known.read-kind.ensures.value ∙ known.in-Some.is)).1
+
+pub reading-read_columns-loop-left-preserved {𝓁} : reading-read_columns-loop-left-preserved-goal {𝓁}
+reading-read_columns-loop-left-preserved known =
+    let row = known.loop-left.row in
+    let header = known.loop-left.header.now in
+    let contents = known.loop-left.contents.now in
+    let kind = known.in-Some.field-0.0 in
+    let used = known.in-Some.field-0.1 in
+    let left = known.left.result in
+    let size = content_size kind in
+    let is_size : known.content_size-size.result ≡ size = known.content_size-size.ensures.value in
+    let reads : varint header ≡ Some (kind, used) = sym known.read-kind.ensures.value ∙ known.in-Some.is in
+    let fits : size ≤ length contents = omega only (known.if-size-len.is, known.len.ensures.value, is_size) in
+    let one_less : known.loop-left.left ≡ suc left = omega only (known.left.is, known.if-left-gt0.is) in
+    let next : known.value.result ≡ value kind (take size contents) =
+        known.value.ensures.value
+            ∙ ap (value kind) (known.split_at-content.ensures.front ∙ ap (λ n. take n contents) is_size) in
+    let after : known.split_at-content.result.1.now ≡ drop size contents =
+        known.split_at-content.ensures.rest ∙ ap (λ n. drop n contents) is_size in
+    let header_after : known.index-header.result.now ≡ drop used header = known.index-header.ensures.value in
+    known.loop-left.invariant
+        ∙ ap (λ n. behind row (columns n header contents)) one_less
+        ∙ ap (behind row) (one_column left kind used header contents reads fits)
+        ∙ sym (behind_one_more row (value kind (take size contents)) (columns left (drop used header) (drop size contents)))
+        ∙ rw (known.push.ensures.value, next, after, header_after) refl
+
+pub reading-integer-returns {𝓁} : reading-integer-returns-goal {𝓁}
+reading-integer-returns known =
+    let count = length known.args.content.now in
+    let number = of_big_endian known.args.content.now in
+    let is : known.read_number.result ≡ number = known.read_number.ensures.value in
+    let shift : known.shift.result ≡ 64 - 8 * count = omega only (known.shift.is, known.len.ensures.value) in
+    let fits : number < 256 ^ count = rw (← is) known.read_number.ensures.fits in
+    let top : known.cast_signed.result ≡ signed 64 (number * 2 ^ (64 - 8 * count) % 2 ^ 64) =
+        known.cast_signed.ensures.value ∙ rw (is, shift) refl in
+    rw (top, shift) (shifted_back count number known.requires.0 known.requires.1 fits)
+
+-- ---- Writing
+
+pub writing-write_types-loop-value-preserved {𝓁} : writing-write_types-loop-value-preserved-goal {𝓁}
+writing-write_types-loop-value-preserved known =
+    let value = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let old = known.args.bytes.old in
+    let row = known.args.row.now in
+    let item : known.loop-value.value-iterator ≡ value ∷ rest =
+        grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let before = rw item at known.loop-value.invariant in
+    let kind = type_of value in
+    let is_kind : known.type_of.result ≡ kind = known.type_of.ensures.value in
+    let wrote : known.borrow-write.new ≡ splice known.loop-value.place (encode_varint kind) known.loop-value.bytes =
+        rw (← is_kind) known.write-place.ensures.wrote in
+    let next : known.write-place.result ≡ known.loop-value.place + length (encode_varint kind) =
+        rw (length-encode kind, ← is_kind) known.write-place.ensures.place in
+    let fits : known.args.start + length (types row) ≤ length old = known.requires.fits in
+    let step = splice_next known.args.start known.loop-value.place known.write-place.result (encode_varint kind)
+            (types rest) (types row) known.loop-value.bytes old next before.0 before.1 fits before.3 in
+    let less : length (contents rest) ≤ longest = omega only (length-contents value rest, before.2) in
+    rw wrote (step.0, step.1, less, step.2)
+
+pub writing-write_types-returns-clause-wrote {𝓁} : writing-write_types-returns-clause-wrote-goal {𝓁}
+writing-write_types-returns-clause-wrote known =
+    let none : known.loop-value.value-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let done : splice known.loop-value.place [] known.loop-value.bytes
+          ≡ splice known.args.start (types known.args.row.now) known.args.bytes.old =
+        rw none at known.loop-value.invariant.3 in
+    known.end-bytes ∙ sym (splice-nil known.loop-value.place known.loop-value.bytes) ∙ done
+
+pub writing-write_contents-loop-value-preserved {𝓁} : writing-write_contents-loop-value-preserved-goal {𝓁}
+writing-write_contents-loop-value-preserved known =
+    let value = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let item : known.loop-value.value-iterator ≡ value ∷ rest =
+        grind_qf only (known.next.ensures.value, known.in-Some.is) in
+    let before = rw item at known.loop-value.invariant in
+    let step = splice_next known.args.start known.loop-value.place known.write_content-place.result (content value)
+            (contents rest) (contents known.args.row.now) known.loop-value.bytes known.args.bytes.old
+            known.write_content-place.ensures.place before.0 before.1 known.requires.fits before.2 in
+    rw known.write_content-place.ensures.wrote step
+
+pub writing-write_contents-returns-clause-wrote {𝓁} : writing-write_contents-returns-clause-wrote-goal {𝓁}
+writing-write_contents-returns-clause-wrote known =
+    let none : known.loop-value.value-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+    let done : splice known.loop-value.place [] known.loop-value.bytes
+          ≡ splice known.args.start (contents known.args.row.now) known.args.bytes.old =
+        rw none at known.loop-value.invariant.2 in
+    known.end-bytes ∙ sym (splice-nil known.loop-value.place known.loop-value.bytes) ∙ done
+
+pub writing-write_content-returns-clause-wrote {𝓁} : writing-write_content-returns-clause-wrote-goal {𝓁}
+writing-write_content-returns-clause-wrote known = grind_qf (splice-nil known.args.start known.args.bytes.old)
+
+pub writing-write-returns-clause-wrote {𝓁} : writing-write-returns-clause-wrote-goal {𝓁}
+writing-write-returns-clause-wrote known =
+    let start = known.args.start in
+    let old = known.args.bytes.old in
+    let row = known.args.row.now in
+    let first = known.first.result in
+    let tried = known.write_types-end.ensures in
+    let count : known.types.result ≡ length (types row) = omega only (known.types.is, tried.place) in
+    known.end-bytes ∙ elim known.if-types-lt127.branch [
+      | inl way ↦
+        let small : length (types row) < 127 = rw (← count) way.if-types-lt127.is in
+        way.bytes-is ∙ way.write_contents.ensures.wrote ∙ rw (tried.wrote, count) refl
+            ∙ writes_short start first known.write_types-end.result row old known.first.is tried.place small
+                known.requires.fits
+      | inr way ↦
+        let size : way.header_size.result ≡ header_size (length (types row)) =
+            way.header_size.ensures.value ∙ ap header_size count in
+        let head = way.write-first.ensures in
+        let again = way.write_types-end-else-types-lt127.ensures in
+        way.bytes-is ∙ way.write_contents-else-types-lt127.ensures.wrote
+            ∙ rw (again.wrote, head.wrote, tried.wrote, size) refl
+            ∙ writes_any start first way.write-first.result way.write_types-end-else-types-lt127.result row old
+                known.first.is (head.place ∙ ap (λ n. start + varint_size n) size) again.place known.requires.fits
+    ]

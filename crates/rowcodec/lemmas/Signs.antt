@@ -1,0 +1,19 @@
+-- Moving a short number's sign to the top of 64 bits and back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed
+from RattleGenerated.Prelude use cond, leb, ltb, pos, refl, ◌≡◌
+from RattleIntegers.Integer use difference, floor_div, negsuc
+
+pub shifted_back : (count number : ℕ) → 0 < count → count ≤ 8 → number < 256 ^ count
+    → floor_div (signed 64 (number * 2 ^ (64 - 8 * count) % 2 ^ 64)) (2 ^ (64 - 8 * count)) ≡ signed (8 * count) number
+shifted_back zero number some few fits = absurd (omega some)
+shifted_back (suc zero) number some few fits = grind_qf
+shifted_back (suc (suc zero)) number some few fits = grind_qf
+shifted_back (suc (suc (suc zero))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc zero)))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc (suc zero))))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc (suc (suc zero)))))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc (suc (suc (suc zero))))))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) number some few fits = grind_qf
+shifted_back (suc (suc (suc (suc (suc (suc (suc (suc (suc more))))))))) number some few fits = absurd (omega few)

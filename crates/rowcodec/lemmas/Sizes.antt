@@ -1,0 +1,48 @@
+-- How long the parts of a record are.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.bytes.specs.Lemmas.BigEndian use length-big_endian
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.rowcodec.specs use
+    content, content_size, contents, encode, header_size, integer_type, is_nan, type_of, types
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from Rattle.varint.specs use encode as encode_varint, size as varint_size
+from Rattle.varint.specs.Lemmas.Size use length-encode, size-bounds
+from RattleGenerated.Prelude use Bool, List, [], cond, false, length, refl, true, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use length-append
+from std.Path use ap, sym, ◌∙◌
+
+pub length-content : (value : Value) → length (content value) ≡ content_size (type_of value)
+length-content Null = refl
+length-content (Integer number) = length-big_endian (content_size (integer_type number)) (unsigned 64 number)
+length-content (Real bits) = one_of (is_nan bits)
+  where
+    one_of : (without : Bool) → length (cond without [] (big_endian 8 bits)) ≡ content_size (cond without 0 7)
+    one_of true = refl
+    one_of false = refl
+length-content (Text text) = grind_qf
+length-content (Blob blob) = grind_qf
+
+-- A header counts itself, and that never makes its own length grow by more than one byte.
+pub header_counts_itself : (count : ℕ) → varint_size (header_size count) + count ≡ header_size count
+header_counts_itself count = grind_qf
+
+pub length-types : (value : Value) (row : List Value)
+    → length (types (value ∷ row)) ≡ varint_size (type_of value) + length (types row)
+length-types value row =
+    length-append (encode_varint (type_of value)) (types row)
+        ∙ ap (λ n. n + length (types row)) (length-encode (type_of value))
+
+pub length-contents : (value : Value) (row : List Value)
+    → length (contents (value ∷ row)) ≡ content_size (type_of value) + length (contents row)
+length-contents value row =
+    length-append (content value) (contents row) ∙ ap (λ n. n + length (contents row)) (length-content value)
+
+pub length-encode_row : (row : List Value)
+    → length (encode row) ≡ header_size (length (types row)) + length (contents row)
+length-encode_row row =
+    let size = header_size (length (types row)) in
+    let whole = length-append (encode_varint size ++ types row) (contents row) in
+    let head = length-append (encode_varint size) (types row) in
+    omega (whole, head, length-encode size, header_counts_itself (length (types row)))

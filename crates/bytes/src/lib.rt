@@ -1,0 +1,50 @@
+//! Writing bytes and big-endian numbers at a position.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+
+/// Writes `content` at `start`, and gives where it ends.
+#[inline]
+pub fn copy(bytes: &mut [u8], start: usize, content: &[u8]) -> usize
+    requires { start + length content.now ≤ length bytes.old }
+    ensures place { result ≡ start + length content.now }
+    ensures wrote { bytes.new ≡ specs.splice start content.now bytes.old }
+{
+    let end = start + content.len();
+    bytes[start..end].copy_from_slice(content);
+    end
+}
+
+/// Writes the lowest `count` bytes of a number at `start`, the highest first, and gives where they end.
+#[inline]
+pub fn write_number(bytes: &mut [u8], start: usize, count: usize, number: u64) -> usize
+    requires { (count ≤ 8) × (start + count ≤ length bytes.old) }
+    ensures place { result ≡ start + count }
+    ensures wrote { bytes.new ≡ specs.splice start (big_endian count number) bytes.old }
+{
+    let end = start + count;
+    let mut place = end;
+    let mut left = number;
+    while place > start {
+        place -= 1;
+        bytes[place] = (left % 256) as u8;
+        left /= 256;
+    }
+    end
+}
+
+/// The number in these bytes, the highest first.
+#[inline]
+pub fn read_number(bytes: &[u8]) -> u64
+    requires { length bytes.now ≤ 8 }
+    ensures value { result ≡ of_big_endian bytes.now }
+    ensures fits { result < 256 ^ length bytes.now }
+{
+    let mut number = 0;
+    for &byte in bytes {
+        number = number * 256 + byte as u64;
+    }
+    number
+}

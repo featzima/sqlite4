@@ -1,0 +1,140 @@
+-- Writing bytes in steps comes to the same as writing them at once.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from RattleGenerated.Prelude use List, [], drop, length, min, refl, take, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use
+    drop-drop, drop_left, length-append, length-take_of_le, lengths, set, set-eq-take-append-cons-drop,
+    take-append-drop, take-append_of_le, take-take, take_left
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub splice-nil : (start : ℕ) (bytes : List ℕ) → splice start [] bytes ≡ bytes
+unfolding splice
+splice-nil start bytes =
+    let same : start + 0 ≡ start = omega in
+    rw (append-nil, same) (take-append-drop start bytes)
+
+pub length-splice : (start : ℕ) (new bytes : List ℕ) → start + length new ≤ length bytes
+    → length (splice start new bytes) ≡ length bytes
+unfolding splice
+length-splice start new bytes fits = grind lengths
+
+-- The part that a splice keeps or writes, up to its end.
+up_to : (start : ℕ) (new bytes : List ℕ) → start ≤ length bytes
+    → length (take start bytes ++ new) ≡ start + length new
+up_to start new bytes fits =
+    length-append (take start bytes) new ∙ ap (λ n. n + length new) (length-take_of_le start bytes fits)
+
+pub take_front : (start end : ℕ) (new bytes : List ℕ) → end ≤ start → start ≤ length bytes
+    → take end (splice start new bytes) ≡ take end bytes
+unfolding splice
+take_front start end new bytes before fits =
+    let kept : length (take start bytes) ≡ start = length-take_of_le start bytes fits in
+    let long : length (take start bytes ++ new) ≡ start + length new = up_to start new bytes fits in
+    let least : min end start ≡ end = grind in
+    take-append_of_le end (take start bytes ++ new) (drop (start + length new) bytes) (omega (long, before))
+        ∙ take-append_of_le end (take start bytes) new (omega (kept, before))
+        ∙ take-take end start bytes ∙ ap (λ n. take n bytes) least
+
+pub drop_back : (start end : ℕ) (new bytes : List ℕ) → start + length new ≤ end → start + length new ≤ length bytes
+    → drop end (splice start new bytes) ≡ drop end bytes
+unfolding splice
+drop_back start end new bytes after fits =
+    let front : List ℕ = take start bytes ++ new in
+    let rest : List ℕ = drop (start + length new) bytes in
+    let long : length front ≡ start + length new = up_to start new bytes (omega fits) in
+    let more : length front + (end - length front) ≡ end = omega (long, after) in
+    let same : start + length new + (end - length front) ≡ end = omega (long, after) in
+    let past : drop (length front + (end - length front)) (front ++ rest) ≡ drop (end - length front) rest =
+        sym (drop-drop (end - length front) (length front) (front ++ rest))
+            ∙ ap (drop (end - length front)) (drop_left front rest) in
+    ap (λ n. drop n (front ++ rest)) (sym more) ∙ past
+        ∙ drop-drop (end - length front) (start + length new) bytes ∙ ap (λ n. drop n bytes) same
+
+-- What is written right behind the last piece adds to it.
+pub splice_after : (start next : ℕ) (one two bytes : List ℕ) → next ≡ start + length one
+    → start + length one ≤ length bytes
+    → splice next two (splice start one bytes) ≡ splice start (one ++ two) bytes
+unfolding splice
+splice_after start next one two bytes is fits =
+    let long : length (take start bytes ++ one) ≡ next = up_to start one bytes (omega fits) ∙ sym is in
+    let kept : take next (splice start one bytes) ≡ take start bytes ++ one =
+        ap (λ n. take n (splice start one bytes)) (sym long)
+            ∙ take_left (take start bytes ++ one) (drop (start + length one) bytes) in
+    let end : next + length two ≡ start + length (one ++ two) = omega (is, length-append one two) in
+    let left : drop (next + length two) (splice start one bytes) ≡ drop (start + length (one ++ two)) bytes =
+        drop_back start (next + length two) one bytes (omega is) fits ∙ ap (λ n. drop n bytes) end in
+    rw (kept, left, append_assoc (take start bytes) one two) refl
+
+-- So does what is written right before it.
+pub splice_before : (start next : ℕ) (one two bytes : List ℕ) → next ≡ start + length one
+    → next + length two ≤ length bytes
+    → splice start one (splice next two bytes) ≡ splice start (one ++ two) bytes
+unfolding splice
+splice_before start next one two bytes is fits =
+    let kept : take start (splice next two bytes) ≡ take start bytes =
+        take_front next start two bytes (omega is) (omega fits) in
+    let long : length (take next bytes) ≡ start + length one = length-take_of_le next bytes (omega fits) ∙ is in
+    let left : drop (start + length one) (splice next two bytes) ≡ two ++ drop (next + length two) bytes =
+        ap (λ n. drop n (splice next two bytes)) (sym long)
+            ∙ ap (drop (length (take next bytes))) (append_assoc (take next bytes) two (drop (next + length two) bytes))
+            ∙ drop_left (take next bytes) (two ++ drop (next + length two) bytes) in
+    let end : next + length two ≡ start + length (one ++ two) = omega (is, length-append one two) in
+    rw (kept, left, end) (simp append_assoc)
+
+-- What is written over the last piece hides it.
+pub splice_over : (start next : ℕ) (new old bytes : List ℕ) → start ≤ next
+    → next + length old ≤ start + length new
+    → start + length new ≤ length bytes
+    → splice start new (splice next old bytes) ≡ splice start new bytes
+unfolding splice
+splice_over start next new old bytes from_start to_end fits =
+    rw (take_front next start old bytes from_start (omega (from_start, to_end, fits)),
+        drop_back next (start + length new) old bytes to_end (omega (from_start, to_end, fits)))
+
+-- One byte is a piece too.
+pub set_is_splice : (place byte : ℕ) (bytes : List ℕ) → place < length bytes
+    → set bytes place byte ≡ splice place [ byte ] bytes
+unfolding splice
+set_is_splice place byte bytes within =
+    let next : suc place ≡ place + 1 = omega in
+    set-eq-take-append-cons-drop bytes place byte within ∙ ap (λ n. take place bytes ++ byte ∷ drop n bytes) next
+        ∙ sym (append_assoc (take place bytes) [ byte ] (drop (place + 1) bytes))
+
+pub set_after : (start place byte : ℕ) (one bytes : List ℕ) → place ≡ start + length one → place < length bytes
+    → set (splice start one bytes) place byte ≡ splice start (one ++ [ byte ]) bytes
+set_after start place byte one bytes is within =
+    set_is_splice place byte (splice start one bytes) (omega (within, length-splice start one bytes (omega (is, within))))
+        ∙ splice_after start place one [ byte ] bytes is (omega (is, within))
+
+pub set_before : (place next byte : ℕ) (rest bytes : List ℕ) → next ≡ place + 1 → next + length rest ≤ length bytes
+    → set (splice next rest bytes) place byte ≡ splice place (byte ∷ rest) bytes
+set_before place next byte rest bytes is fits =
+    set_is_splice place byte (splice next rest bytes) (omega (is, fits, length-splice next rest bytes fits))
+        ∙ splice_before place next [ byte ] rest bytes is fits
+
+-- One step of writing `whole` piece by piece: what is left to write still completes it.
+pub splice_next : (start place next : ℕ) (one rest whole now old : List ℕ) → next ≡ place + length one
+    → place + length (one ++ rest) ≡ start + length whole
+    → length now ≡ length old
+    → start + length whole ≤ length old
+    → splice place (one ++ rest) now ≡ splice start whole old
+    → (next + length rest ≡ start + length whole)
+      × (length (splice place one now) ≡ length old)
+      × (splice next rest (splice place one now) ≡ splice start whole old)
+splice_next start place next one rest whole now old is ends same fits completes =
+    let both : length (one ++ rest) ≡ length one + length rest = length-append one rest in
+    let within : place + length one ≤ length now = omega (both, ends, same, fits) in
+    (omega (is, both, ends), length-splice place one now within ∙ same,
+     splice_after place next one rest now is within ∙ completes)
+
+-- What the library says of a borrowed range `start .. end`, once `new` stands in it.
+pub lent_is_splice : (start end : ℕ) (new bytes : List ℕ) → end ≡ start + length new
+    → take start (take end bytes) ++ new ++ drop end bytes ≡ splice start new bytes
+unfolding splice
+lent_is_splice start end new bytes is =
+    let least : min start end ≡ start = grind is in
+    let kept : take start (take end bytes) ≡ take start bytes =
+        take-take start end bytes ∙ ap (λ n. take n bytes) least in
+    rw (kept, is) refl

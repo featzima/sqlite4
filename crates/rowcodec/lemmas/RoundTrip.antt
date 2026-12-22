@@ -1,0 +1,195 @@
+-- What is written reads back as the same row.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs.Lemmas.BigEndian use read-big_endian
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.core.specs.Numbers.Int use Fits, signed, unsigned
+from Rattle.rowcodec.specs use
+    before, columns, content, content_size, contents, decode, encode, header_size, integer_type, is_nan, longest,
+    reach, real, type_of, types, value
+from Rattle.rowcodec.specs.Lemmas.Columns use one_column
+from Rattle.rowcodec.specs.Lemmas.Sizes use header_counts_itself, length-content, length-encode_row
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint
+from Rattle.varint.specs.Lemmas.RoundTrip use read-encode
+from Rattle.varint.specs.Lemmas.Size use length-encode, size-bounds
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, pos, refl, take, true, ℤ,
+    ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleIntegers.Integer use difference, negsuc
+from native.List use drop_left, length-append, take-nil, take_left
+from native.Nat use mod-eq_of_lt
+from std.List use append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+-- What a column holds after a write and a read. Only a double that is no number changes: it becomes NULL.
+abbrev pub stored : Value → Value
+stored Null = Null
+stored (Integer n) = Integer n
+stored (Real bits) = real bits
+stored (Text text) = Text text
+stored (Blob blob) = Blob blob
+
+-- The numbers that an i64 and the bits of a double can hold.
+abbrev pub Possible : Value → Type 0
+Possible Null = ⊤
+Possible (Integer n) = Fits 64 n
+Possible (Real bits) = bits < 2 ^ 64
+Possible (Text text) = ⊤
+Possible (Blob blob) = ⊤
+
+abbrev pub AllPossible : List Value → Type 0
+AllPossible [] = ⊤
+AllPossible (value ∷ row) = Possible value × AllPossible row
+
+-- ---- One column
+
+-- `count` bytes hold a number if its reach is below half of what they can tell apart.
+keeps_sign : (count : ℕ) (n : ℤ) → 0 < count → count ≤ 8 → reach n < 2 ^ (8 * count - 1)
+    → signed (8 * count) (unsigned 64 n % 256 ^ count) ≡ n
+keeps_sign zero n some few fits = absurd (omega some)
+keeps_sign (suc zero) n some few fits = grind_qf
+keeps_sign (suc (suc zero)) n some few fits = grind_qf
+keeps_sign (suc (suc (suc zero))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc zero)))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc (suc zero))))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc (suc (suc zero)))))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc (suc (suc (suc zero))))))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) n some few fits = grind_qf
+keeps_sign (suc (suc (suc (suc (suc (suc (suc (suc (suc more))))))))) n some few fits = absurd (omega few)
+
+reach_fits : (n : ℤ) → Fits 64 n → reach n < 2 ^ 63
+reach_fits (pos m) fits = omega fits.1.by_parts
+reach_fits (negsuc m) fits = omega fits.0.by_parts
+
+-- 0 and 1 are in the type itself.
+tiny_is : (n : ℤ) → Fits 64 n → unsigned 64 n < 2 → pos (unsigned 64 n) ≡ n
+tiny_is (pos m) fits tiny = ap pos (omega fits.1.by_parts)
+tiny_is (negsuc m) fits tiny = absurd (omega (fits.0.by_parts, tiny))
+
+value-tiny : (number : ℕ) → number < 2 → value (8 + number) (big_endian (content_size (8 + number)) number) ≡ Integer (pos number)
+value-tiny zero tiny = refl
+value-tiny (suc zero) tiny = refl
+value-tiny (suc (suc more)) tiny = absurd (omega tiny)
+
+value-of_short : (type : ℕ) (bytes : List ℕ) → 0 < type → type ≤ 6
+    → value type bytes ≡ Integer (signed (8 * content_size type) (of_big_endian bytes))
+value-of_short type bytes some few =
+    let not_long : leb 12 type ≡ false = grind in
+    let not_null : eqb type 0 ≡ false = grind in
+    let integer : leb type 6 ≡ true = grind in
+    rw (not_long, not_null, integer) refl
+
+value-short : (type : ℕ) (n : ℤ) → 0 < type → type ≤ 6 → reach n < 2 ^ (8 * content_size type - 1)
+    → value type (big_endian (content_size type) (unsigned 64 n)) ≡ Integer n
+value-short type n some few fits =
+    let size = content_size type in
+    let bounds : (0 < size) × (size ≤ 8) = grind_qf in
+    value-of_short type (big_endian size (unsigned 64 n)) some few
+        ∙ ap Integer (ap (signed (8 * size)) (read-big_endian size (unsigned 64 n)) ∙ keeps_sign size n bounds.0 bounds.1 fits)
+
+short_type : (n : ℤ) → reach n < 2 ^ 63 → 2 ≤ unsigned 64 n
+    → (0 < integer_type n) × (integer_type n ≤ 6) × (reach n < 2 ^ (8 * content_size (integer_type n) - 1))
+short_type n fits more = grind_qf
+
+value-integer : (n : ℤ) → Fits 64 n → value (integer_type n) (content (Integer n)) ≡ Integer n
+value-integer n fits =
+    let number = unsigned 64 n in
+    let either : (number < 2) ⊎ (2 ≤ number) = omega in
+    elim either [
+      | inl tiny ↦
+        let type : integer_type n ≡ 8 + number = grind_qf in
+        rw type (value-tiny number tiny) ∙ ap Integer (tiny_is n fits tiny)
+      | inr more ↦
+        let short = short_type n (reach_fits n fits) more in
+        value-short (integer_type n) n short.0 short.1 short.2
+    ]
+
+value-real : (bits : ℕ) → bits < 2 ^ 64 → value (type_of (Real bits)) (content (Real bits)) ≡ real bits
+value-real bits fits = one_of (is_nan bits) refl
+  where
+    one_of : (without : Bool) → is_nan bits ≡ without
+        → value (cond without 0 7) (cond without [] (big_endian 8 bits)) ≡ cond without Null (Real bits)
+    one_of true is = refl
+    one_of false is = ap real (read-big_endian 8 bits ∙ mod-eq_of_lt fits) ∙ rw is refl
+
+pub value-content : (it : Value) → Possible it → value (type_of it) (content it) ≡ stored it
+value-content Null _ = refl
+value-content (Integer n) fits = value-integer n fits
+value-content (Real bits) fits = value-real bits fits
+value-content (Text text) _ =
+    let long : leb 12 (2 * length text.now + 13) ≡ true = grind in
+    let odd : eqb ((2 * length text.now + 13) % 2) 0 ≡ false = grind in
+    rw (long, odd) refl
+value-content (Blob blob) _ =
+    let long : leb 12 (2 * length blob.now + 12) ≡ true = grind in
+    let even : eqb ((2 * length blob.now + 12) % 2) 0 ≡ true = grind in
+    rw (long, even) refl
+
+-- ---- All columns
+
+type_fits : (it : Value) → length (content it) ≤ longest → type_of it < 2 ^ 64
+type_fits it short = grind_qf
+
+none_wanted : (header rest : List ℕ) → 0 < length header → columns zero header rest ≡ Some []
+none_wanted [] _ some = absurd (omega some)
+none_wanted (_ ∷ _) _ _ = refl
+
+pub columns-types : (wanted : ℕ) (row : List Value) → AllPossible row → length (contents row) ≤ longest
+    → columns wanted (types row) (contents row) ≡ Some (take wanted (map stored row))
+columns-types wanted [] _ _ = ap Some (sym (take-nil wanted))
+columns-types zero (it ∷ row) _ _ =
+    let some : 0 < length (encode_varint (type_of it) ++ types row) =
+        omega (length-append (encode_varint (type_of it)) (types row), length-encode (type_of it), size-bounds (type_of it)) in
+    none_wanted (encode_varint (type_of it) ++ types row) (content it ++ contents row) some
+columns-types (suc wanted) (it ∷ row) possible short =
+    let type = type_of it in
+    let size = content_size type in
+    let head = encode_varint type in
+    let both : length (content it ++ contents row) ≡ length (content it) + length (contents row) =
+        length-append (content it) (contents row) in
+    let long : length (content it) ≡ size = length-content it in
+    let reads : varint (head ++ types row) ≡ Some (type, varint_size type) =
+        read-encode type (types row) (type_fits it (omega (both, short))) in
+    let first : take size (content it ++ contents row) ≡ content it =
+        ap (λ n. take n (content it ++ contents row)) (sym long) ∙ take_left (content it) (contents row) in
+    let others : drop size (content it ++ contents row) ≡ contents row =
+        ap (λ n. drop n (content it ++ contents row)) (sym long) ∙ drop_left (content it) (contents row) in
+    let types_after : drop (varint_size type) (head ++ types row) ≡ types row =
+        ap (λ n. drop n (head ++ types row)) (sym (length-encode type)) ∙ drop_left head (types row) in
+    one_column wanted type (varint_size type) (head ++ types row) (content it ++ contents row) reads (omega (both, long))
+        ∙ rw (first, others, types_after, value-content it possible.0,
+              columns-types wanted row possible.1 (omega (both, short))) refl
+
+some_types : (row : List Value) → 0 < length row → 0 < length (types row)
+some_types [] some = absurd (omega some)
+some_types (it ∷ row) _ =
+    omega (length-append (encode_varint (type_of it)) (types row), length-encode (type_of it), size-bounds (type_of it))
+
+-- The first `wanted` columns of a record that was written are the first `wanted` columns of its row.
+pub decode-encode : (wanted : ℕ) (row : List Value) → 0 < length row → AllPossible row
+    → length (encode row) ≤ longest
+    → decode wanted (encode row) ≡ Some (take wanted (map stored row))
+decode-encode wanted row some possible short =
+    let count = length (types row) in
+    let size = header_size count in
+    let head = encode_varint size in
+    let whole = length-encode_row row in
+    let itself = header_counts_itself count in
+    let has_types = some_types row some in
+    let reads : varint (encode row) ≡ Some (size, varint_size size) =
+        ap varint (append_assoc head (types row) (contents row))
+            ∙ read-encode size (types row ++ contents row) (omega (whole, short)) in
+    let long : length (head ++ types row) ≡ size =
+        length-append head (types row) ∙ omega (length-encode size, itself) in
+    let not_empty : eqb size 0 ≡ false = grind (itself, has_types) in
+    let enough : ltb (length (encode row)) size ≡ false = grind whole in
+    let goes_on : leb size (varint_size size) ≡ false = grind (itself, has_types) in
+    let front : take size (encode row) ≡ head ++ types row =
+        ap (λ n. take n (encode row)) (sym long) ∙ take_left (head ++ types row) (contents row) in
+    let others : drop size (encode row) ≡ contents row =
+        ap (λ n. drop n (encode row)) (sym long) ∙ drop_left (head ++ types row) (contents row) in
+    let types_after : drop (varint_size size) (head ++ types row) ≡ types row =
+        ap (λ n. drop n (head ++ types row)) (sym (length-encode size)) ∙ drop_left head (types row) in
+    rw (reads, not_empty, enough, goes_on, front, others, types_after)
+        (columns-types wanted row possible (omega (whole, short)))

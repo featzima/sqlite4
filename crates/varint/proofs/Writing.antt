@@ -1,0 +1,42 @@
+-- Each way of writing an integer gives its shortest form.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.bytes.specs.Lemmas.Splice use set_after, set_before, set_is_splice
+from Rattle.varint.specs use encode, groups, size
+from Rattle.varint.specs.Lemmas.Size use encode_one, encode_two, length-groups, size-bounds
+from RattleGenerated.Prelude use List, [], cond, length, ltb, refl, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use set
+from native.Nat use div-div-eq-div-mul, pow-suc
+from std.Path use ap, sym, ◌∙◌
+
+pub writes_one : (start value : ℕ) (bytes : List ℕ) → value < 2 ^ 7 → start + size value ≤ length bytes
+    → set bytes start value ≡ splice start (encode value) bytes
+writes_one start value bytes small fits =
+    set_is_splice start value bytes (omega (size-bounds value, fits))
+        ∙ ap (λ it. splice start it bytes) (sym (encode_one value small))
+
+pub writes_two : (start value : ℕ) (bytes : List ℕ) → 2 ^ 7 ≤ value → value < 2 ^ 14
+    → start + size value ≤ length bytes
+    → set (set bytes start (value / 128 + 128)) (start + 1) (value % 128) ≡ splice start (encode value) bytes
+writes_two start value bytes large small fits =
+    let two : size value ≡ 2 = grind_qf in
+    ap (λ it. set it (start + 1) (value % 128)) (set_is_splice start (value / 128 + 128) bytes (omega (two, fits)))
+        ∙ set_after start (start + 1) (value % 128) [ value / 128 + 128 ] bytes refl (omega (two, fits))
+        ∙ ap (λ it. splice start it bytes) (sym (encode_two value large small))
+
+-- The groups and then the last byte.
+pub writes_last : (start last count high low : ℕ) (bytes : List ℕ) → last ≡ start + count → last < length bytes
+    → set (splice start (groups count high) bytes) last low ≡ splice start (groups count high ++ [ low ]) bytes
+writes_last start last count high low bytes is within =
+    set_after start last low (groups count high) bytes (omega (is, length-groups count high)) within
+
+pub next_group_down : (n count : ℕ) → n / 128 ^ count / 128 ≡ n / 128 ^ suc count
+next_group_down n count = div-div-eq-div-mul n (128 ^ count) 128 ∙ ap (λ it. n / it) (sym (pow-suc 128 count))
+
+pub set_next_group : (place next count n : ℕ) (bytes : List ℕ) → next ≡ place + 1 → next + count ≤ length bytes
+    → set (splice next (groups count n) bytes) place (n / 128 ^ count % 128 + 128)
+      ≡ splice place (groups (suc count) n) bytes
+set_next_group place next count n bytes is fits =
+    set_before place next (n / 128 ^ count % 128 + 128) (groups count n) bytes is
+        (omega (fits, length-groups count n))

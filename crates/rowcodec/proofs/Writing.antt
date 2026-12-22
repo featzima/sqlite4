@@ -1,0 +1,67 @@
+-- The two ways of writing a record: with a header of one byte for its length, and with any other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.bytes.specs.Lemmas.Splice use length-splice, set_before, splice_after, splice_over
+from Rattle.rowcodec.specs use contents, encode, header_size, types
+from Rattle.rowcodec.specs.Lemmas.Sizes use header_counts_itself, length-encode_row
+from Rattle.rowcodec.types use Value
+from Rattle.varint.specs use encode as encode_varint, size as varint_size
+from Rattle.varint.specs.Lemmas.Size use encode_one, length-encode, size-bounds
+from RattleGenerated.Prelude use List, [], length, refl, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use length-append, set
+from std.Path use ap, sym, ◌∙◌
+
+pub header_of_one : (count : ℕ) → count < 127 → encode_varint (header_size count) ≡ [ count + 1 ]
+header_of_one count small =
+    let is : header_size count ≡ count + 1 = grind_qf in
+    ap encode_varint is ∙ encode_one (count + 1) (omega small)
+
+pub writes_short : (start first end : ℕ) (row : List Value) (old : List ℕ) → first ≡ start + 1
+    → end ≡ first + length (types row)
+    → length (types row) < 127
+    → start + length (encode row) ≤ length old
+    → splice end (contents row) (set (splice first (types row) old) start (length (types row) + 1))
+      ≡ splice start (encode row) old
+writes_short start first end row old is ends small fits =
+    let count = length (types row) in
+    let whole = length-encode_row row in
+    let header : header_size count ≡ count + 1 = grind_qf in
+    let room : first + count ≤ length old = omega (whole, header, is, fits) in
+    let head : length ((count + 1) ∷ types row) ≡ count + 1 = omega in
+    ap (splice end (contents row)) (set_before start first (count + 1) (types row) old is room)
+        ∙ splice_after start end ((count + 1) ∷ types row) (contents row) old (omega (head, is, ends))
+            (omega (head, room, is))
+        ∙ ap (λ it. splice start (it ++ types row ++ contents row) old) (sym (header_of_one count small))
+
+pub writes_any : (start first place end : ℕ) (row : List Value) (old : List ℕ) → first ≡ start + 1
+    → place ≡ start + varint_size (header_size (length (types row)))
+    → end ≡ place + length (types row)
+    → start + length (encode row) ≤ length old
+    → splice end (contents row)
+        (splice place (types row)
+            (splice start (encode_varint (header_size (length (types row)))) (splice first (types row) old)))
+      ≡ splice start (encode row) old
+writes_any start first place end row old is_first is_place is_end fits =
+    let count = length (types row) in
+    let size = header_size count in
+    let head = encode_varint size in
+    let tried = splice first (types row) old in
+    let whole = length-encode_row row in
+    let itself = header_counts_itself count in
+    let long = length-encode size in
+    let bounds = size-bounds size in
+    let both : length (head ++ types row) ≡ size =
+        length-append head (types row) ∙ omega (long, itself) in
+    let room : start + size ≤ length old = omega (whole, fits) in
+    let same : length tried ≡ length old =
+        length-splice first (types row) old (omega (is_first, bounds.0, itself, room)) in
+    let types_at : splice place (types row) (splice start head tried) ≡ splice start (head ++ types row) tried =
+        splice_after start place head (types row) tried (omega (is_place, long))
+            (omega (long, bounds.1, itself, room, same)) in
+    let over : splice start (head ++ types row) tried ≡ splice start (head ++ types row) old =
+        splice_over start first (head ++ types row) (types row) old (omega is_first)
+            (omega (is_first, both, itself, bounds.0)) (omega (both, room)) in
+    ap (splice end (contents row)) (types_at ∙ over)
+        ∙ splice_after start end (head ++ types row) (contents row) old (omega (is_end, is_place, both, itself))
+            (omega (both, room))

@@ -1,0 +1,119 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Writing
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.bytes.specs use splice
+from Rattle.bytes.specs.Lemmas.Splice use splice-nil
+from Rattle.varint.crate.needs use
+    read-loop-taken-preserved-goal, write-returns-clause-wrote-goal, write_groups-loop-place-init-goal,
+    write_groups-loop-place-preserved-goal, write_long-returns-clause-wrote-goal
+from Rattle.varint.crate.proofs.Writing use next_group_down, set_next_group, writes_last, writes_one, writes_two
+from Rattle.varint.specs use encode, groups, size, varint_after
+from Rattle.varint.specs.Lemmas.Size use encode_long, encode_short, size-bounds
+from RattleGenerated.Prelude use
+    List, Some, [], drop, inl, inr, length, refl, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, set
+from native.Nat use div-one, pow-suc
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- One more byte that isn't the last.
+pub read_on : (bytes : List ℕ) (taken before byte : ℕ) → taken < 8
+    → get_elem? bytes taken ≡ Some byte
+    → 128 ≤ byte
+    → varint_after (8 - taken) taken before (drop taken bytes)
+      ≡ varint_after (8 - (taken + 1)) (taken + 1) (before * 128 + (byte - 128)) (drop (taken + 1) bytes)
+read_on bytes taken before byte below found high =
+    let more : 8 - taken ≡ suc (8 - (taken + 1)) = omega in
+    let next : suc taken ≡ taken + 1 = omega in
+    let cut : drop taken bytes ≡ byte ∷ drop (taken + 1) bytes =
+        drop_at bytes taken found ∙ ap (λ n. byte ∷ drop n bytes) next in
+    rw (more, cut) grind
+
+pub stays_small : (taken before byte : ℕ) → before < 128 ^ taken → byte < 256 → 128 ≤ byte
+    → before * 128 + (byte - 128) < 128 ^ (taken + 1)
+stays_small taken before byte small fits high =
+    let next : taken + 1 ≡ suc taken = omega in
+    let power : 128 ^ (taken + 1) ≡ 128 ^ taken * 128 = ap (λ n. 128 ^ n) next ∙ pow-suc 128 taken in
+    rw power omega
+
+pub read-loop-taken-preserved {𝓁} : read-loop-taken-preserved-goal {𝓁}
+read-loop-taken-preserved known =
+    let step = read_on known.args.bytes.now known.loop-taken.taken known.loop-taken.value known.element-bytes.value
+        known.loop-taken-test.is known.element-bytes.is known.if-byte-lt128.is in
+    let small = stays_small known.loop-taken.taken known.loop-taken.value known.element-bytes.value
+        known.loop-taken.invariant.1 known.ranges-byte.byte known.if-byte-lt128.is in
+    rw (known.taken.is, known.value.is)
+        (known.loop-taken.invariant.0 ∙ step, small, omega only known.loop-taken-test.is)
+
+pub write_groups-loop-place-init {𝓁} : write_groups-loop-place-init-goal {𝓁}
+write_groups-loop-place-init known =
+    let none : known.args.end - known.args.end ≡ 0 = omega in
+    rw none
+        (known.requires.0, omega, sym (div-one known.args.value), sym (splice-nil known.args.end known.args.bytes.old))
+
+pub write_groups-loop-place-preserved {𝓁} : write_groups-loop-place-preserved-goal {𝓁}
+write_groups-loop-place-preserved known =
+    let place = known.place.result in
+    let count = known.args.end - known.loop-place.place in
+    let value = known.args.value in
+    let before = known.loop-place.invariant in
+    let last : known.loop-place.place ≡ place + 1 = omega only (known.place.is, known.loop-place-test.is) in
+    let within : known.loop-place.place + count ≤ length known.args.bytes.old = omega only (before.1, known.requires.1) in
+    let more : known.args.end - place ≡ suc count = omega only (last, before.1) in
+    let left : known.left.result ≡ value / 128 ^ suc count =
+        known.left.is ∙ ap (λ n. n / 128) before.2 ∙ next_group_down value count in
+    let written : set known.loop-place.bytes place (known.loop-place.left % 128 + 128)
+          ≡ splice place (groups (suc count) value) known.args.bytes.old =
+        rw (before.3, before.2)
+            (set_next_group place known.loop-place.place count value known.args.bytes.old last within) in
+    rw more
+        (omega only (last, known.loop-place-test.is), omega only (last, before.1), left, written)
+
+pub write_long-returns-clause-wrote {𝓁} : write_long-returns-clause-wrote-goal {𝓁}
+write_long-returns-clause-wrote known =
+    let start = known.args.start in
+    let last = known.last.result in
+    let value = known.args.value in
+    let bytes = known.args.bytes.old in
+    let bounds = size-bounds value in
+    let ends : last ≡ start + (size value - 1) =
+        omega only (known.last.is, known.size.ensures.value, bounds.0) in
+    let within : last < length bytes = omega only (ends, bounds.0, known.requires) in
+    known.end-bytes ∙ elim known.if-value.branch [
+      | inl way ↦
+        let count : last - start ≡ size value - 1 = omega only ends in
+        let filled : way.borrow-write_groups.new ≡ splice start (groups (size value - 1) (value / 128)) bytes =
+            way.write_groups.ensures.value ∙ ap (λ n. splice start (groups n (value / 128)) bytes) count in
+        way.bytes-is ∙ ap (λ it. set it last (value % 128)) filled
+            ∙ writes_last start last (size value - 1) (value / 128) (value % 128) bytes ends within
+            ∙ ap (λ it. splice start it bytes) (sym (encode_short value way.if-value.is))
+      | inr way ↦
+        let long = encode_long value way.if-value.is in
+        let ends_long : last ≡ start + 8 = omega only (ends, long.1) in
+        let count : last - start ≡ 8 = omega only ends_long in
+        let filled : way.borrow-write_groups-else-value.new ≡ splice start (groups 8 (value / 256)) bytes =
+            way.write_groups-else-value.ensures.value ∙ ap (λ n. splice start (groups n (value / 256)) bytes) count in
+        way.bytes-is ∙ ap (λ it. set it last (value % 256)) filled
+            ∙ writes_last start last 8 (value / 256) (value % 256) bytes ends_long within
+            ∙ ap (λ it. splice start it bytes) (sym long.0)
+    ]
+
+pub write-returns-clause-wrote {𝓁} : write-returns-clause-wrote-goal {𝓁}
+write-returns-clause-wrote known =
+    known.end-bytes ∙ elim known.if-value.branch [
+      | inl way ↦
+        way.bytes-is ∙ writes_one known.args.start known.args.value known.args.bytes.old way.if-value.is known.requires
+      | inr way ↦
+        way.bytes-is ∙ elim way.if-value-else-value.branch [
+          | inl two ↦
+            two.bytes-is ∙ writes_two known.args.start known.args.value known.args.bytes.old way.if-value.is
+                two.if-value-else-value.is known.requires
+          | inr more ↦ more.bytes-is ∙ more.write_long.ensures.wrote
+        ]
+    ]

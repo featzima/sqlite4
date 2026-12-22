@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+from Rattle.codec.crate.given use time_write_varints-given
+from RattleGenerated.Prelude use length, ◌≡◌
+
+-- Each integer that is left still finds nine bytes.
+abbrev pub time_write_varints {𝓁} : time_write_varints-given {𝓁, _}
+time_write_varints = record {
+  loop-values = λ now. 9 * length now.values ≤ length now.bytes;
+  loop-value = λ now.
+    (now.place + 9 * length now.value-iterator ≤ length now.bytes) × (9 * length now.values ≤ length now.bytes);
+}

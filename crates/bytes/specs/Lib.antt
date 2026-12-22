@@ -1,0 +1,9 @@
+-- What it means to write bytes over others.
+
+pub mod Lemmas
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleGenerated.Prelude use List, drop, length, take, ◌++◌
+
+-- The bytes with `new` written over them from `start` on. All others stay as they were.
+unfoldable pub splice : (start : ℕ) (new bytes : List ℕ) → List ℕ
+splice start new bytes = take start bytes ++ new ++ drop (start + length new) bytes

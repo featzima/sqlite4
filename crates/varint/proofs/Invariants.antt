@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.varint.crate.given use read-given, write_groups-given
+from Rattle.varint.specs use groups, varint, varint_after
+from RattleGenerated.Prelude use drop, ◌≡◌
+
+abbrev pub read {𝓁} : read-given {𝓁, _}
+read = record {
+  loop-taken = λ now.
+    (varint now.bytes.now ≡ varint_after (8 - now.taken) now.taken now.value (drop now.taken now.bytes.now))
+    × (now.value < 128 ^ now.taken) × (now.taken ≤ 8);
+  loop-taken-measure = λ now. 8 - now.taken;
+}
+
+-- The last groups are written already.
+abbrev pub write_groups {𝓁} : write_groups-given {𝓁, _}
+write_groups = record {
+  loop-place = λ now.
+    (now.args.start ≤ now.place) × (now.place ≤ now.args.end)
+    × (now.left ≡ now.args.value / 128 ^ (now.args.end - now.place))
+    × (now.bytes.old ≡ splice now.place (groups (now.args.end - now.place) now.args.value) now.args.bytes.old);
+  loop-place-measure = λ now. now.place - now.args.start;
+}

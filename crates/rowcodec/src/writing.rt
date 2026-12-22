@@ -1,0 +1,152 @@
+//! From a row to a record.
+
+use crate::{Value, content_size, is_nan};
+use bytes::{copy, write_number};
+
+ghost { from Rattle.bytes.specs use splice };
+
+/// How many bytes SQLite allows in a record.
+const LONGEST: u64 = 1_000_000_000;
+
+/// How long the record of a row is, or `None` if it would be longer than SQLite allows.
+pub fn size(row: &[Value<'_>]) -> Option<usize>
+    ensures { result ≡ specs.allowed (length (specs.encode row.now)) }
+{
+    let mut types = 0;
+    let mut contents = 0;
+    for &value in row {
+        if !is_short(value) {
+            return None;
+        }
+        let kind = type_of(value);
+        types += varint::size(kind) as u64;
+        contents += content_size(kind);
+        if types + contents > LONGEST {
+            return None;
+        }
+    }
+    let size = header_size(types) + contents;
+    if size > LONGEST { None } else { Some(size as usize) }
+}
+
+/// Writes the record of a row at `start`, and gives where it ends.
+pub fn write(bytes: &mut [u8], start: usize, row: &[Value<'_>]) -> usize
+    requires fits { start + length (specs.encode row.now) ≤ length bytes.old }
+    requires allowed { length (specs.encode row.now) ≤ specs.longest }
+    requires columns { 0 < length row.now }
+    ensures place { result ≡ start + length (specs.encode row.now) }
+    ensures wrote { bytes.new ≡ splice start (specs.encode row.now) bytes.old }
+{
+    // The header's length nearly always takes one byte.
+    let first = start + 1;
+    let end = write_types(bytes, first, row);
+    let types = end - first;
+    if types < 127 {
+        bytes[start] = (types + 1) as u8;
+        write_contents(bytes, end, row)
+    } else {
+        let first = varint::write(bytes, start, header_size(types as u64));
+        let end = write_types(bytes, first, row);
+        write_contents(bytes, end, row)
+    }
+}
+
+fn write_types(bytes: &mut [u8], start: usize, row: &[Value<'_>]) -> usize
+    requires fits { start + length (specs.types row.now) ≤ length bytes.old }
+    requires allowed { length (specs.contents row.now) ≤ specs.longest }
+    ensures place { result ≡ start + length (specs.types row.now) }
+    ensures wrote { bytes.new ≡ splice start (specs.types row.now) bytes.old }
+{
+    let mut place = start;
+    for &value in row {
+        place = varint::write(bytes, place, type_of(value));
+    }
+    place
+}
+
+fn write_contents(bytes: &mut [u8], start: usize, row: &[Value<'_>]) -> usize
+    requires fits { start + length (specs.contents row.now) ≤ length bytes.old }
+    ensures place { result ≡ start + length (specs.contents row.now) }
+    ensures wrote { bytes.new ≡ splice start (specs.contents row.now) bytes.old }
+{
+    let mut place = start;
+    for &value in row {
+        place = write_content(bytes, place, value);
+    }
+    place
+}
+
+fn write_content(bytes: &mut [u8], start: usize, value: Value<'_>) -> usize
+    requires fits { start + length (specs.content value) ≤ length bytes.old }
+    ensures place { result ≡ start + length (specs.content value) }
+    ensures wrote { bytes.new ≡ splice start (specs.content value) bytes.old }
+{
+    match value {
+        Value::Null => start,
+        Value::Integer(number) => {
+            let count = content_size(integer_type(number)) as usize;
+            write_number(bytes, start, count, number.cast_unsigned())
+        }
+        Value::Real(bits) => if is_nan(bits) { start } else { write_number(bytes, start, 8, bits) },
+        Value::Text(text) => copy(bytes, start, text),
+        Value::Blob(blob) => copy(bytes, start, blob),
+    }
+}
+
+/// The length of a header whose types take `count` bytes. It counts itself.
+fn header_size(count: u64) -> u64
+    requires { count ≤ specs.longest }
+    ensures { result ≡ specs.header_size count }
+{
+    let size = varint::size(count);
+    let header = count + size as u64;
+    if varint::size(header) == size { header } else { header + 1 }
+}
+
+#[inline]
+fn is_short(value: Value<'_>) -> bool
+    ensures { result ≡ leb (length (specs.content value)) specs.longest }
+{
+    match value {
+        Value::Null | Value::Integer(_) | Value::Real(_) => true,
+        Value::Text(text) => text.len() as u64 <= LONGEST,
+        Value::Blob(blob) => blob.len() as u64 <= LONGEST,
+    }
+}
+
+#[inline]
+fn type_of(value: Value<'_>) -> u64
+    requires { length (specs.content value) ≤ specs.longest }
+    ensures { result ≡ specs.type_of value }
+{
+    match value {
+        Value::Null => 0,
+        Value::Integer(number) => integer_type(number),
+        Value::Real(bits) => if is_nan(bits) { 0 } else { 7 },
+        Value::Text(text) => 2 * text.len() as u64 + 13,
+        Value::Blob(blob) => 2 * blob.len() as u64 + 12,
+    }
+}
+
+#[inline]
+fn integer_type(number: i64) -> u64
+    ensures { result ≡ specs.integer_type number }
+{
+    let bits = number.cast_unsigned();
+    let reach = if number < 0 { !bits } else { bits };
+    if bits < 2 {
+        8 + bits
+    } else if reach < 1 << 7 {
+        1
+    } else if reach < 1 << 15 {
+        2
+    } else if reach < 1 << 23 {
+        3
+    } else if reach < 1 << 31 {
+        4
+    } else if reach < 1 << 47 {
+        5
+    } else {
+        6
+    }
+}

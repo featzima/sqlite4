@@ -3,7 +3,9 @@
 #
 #   prove       proves every crate, and checks that each planted bug is refused
 #   diff        compares answers with SQLite 3.55.0
-#   bazel ...   runs Bazel, for example: docker/run.sh bazel run //crates/varint:varint.dev
+#   bench       compares speed with SQLite, for the parts that only run on x86-64 so far
+#   dev NAME    checks one crate again while you edit it. Add --only PREFIX for some functions.
+#   bazel ...   runs Bazel, for example: docker/run.sh bazel build //crates/varint
 #   stop        stops the container. What it has proven stays in the volume sqlite4-cache.
 #
 # Any other command runs in the project folder inside the container.
@@ -48,7 +50,20 @@ case ${1:-} in
     tools/fetch_sqlite.sh
     tools/fetch_sqllogictest.sh
     start
-    inside /host tests/run.sh x86_64
+    copy
+    inside /src bazel build //tests/codec
+    inside /host tests/run.sh x86_64 /src/bazel-bin/tests/codec/codec
+    ;;
+  bench)
+    start
+    copy
+    inside /src bazel build //tests/codec
+    inside /host python3 bench/phase1.py /src/bazel-bin/tests/codec/codec build/sqlite/x86_64/codec
+    ;;
+  dev)
+    start
+    copy
+    inside /src bazel run --noshow_progress --ui_event_filters=-info "//crates/$2:$2.dev" -- "${@:3}"
     ;;
   bazel)
     start

@@ -1,0 +1,34 @@
+-- How long the shortest form is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.varint.specs use encode, groups, size
+from RattleGenerated.Prelude use List, [], cond, length, ltb, refl, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use length-append
+from std.Path use ap, sym, ◌∙◌
+
+pub length-groups : (count value : ℕ) → length (groups count value) ≡ count
+length-groups zero _ = refl
+length-groups (suc count) value = omega (length-groups count value)
+
+pub size-bounds : (value : ℕ) → (1 ≤ size value) × (size value ≤ 9)
+size-bounds value = grind_qf
+
+pub length-encode : (value : ℕ) → length (encode value) ≡ size value
+length-encode value =
+    let short = length-append (groups (size value - 1) (value / 128)) [ value % 128 ] in
+    let long = length-append (groups 8 (value / 256)) [ value % 256 ] in
+    grind_qf (short, long, length-groups (size value - 1) (value / 128), length-groups 8 (value / 256), size-bounds value)
+
+pub encode_one : (value : ℕ) → value < 2 ^ 7 → encode value ≡ [ value ]
+encode_one value small = grind_qf
+
+pub encode_two : (value : ℕ) → 2 ^ 7 ≤ value → value < 2 ^ 14 → encode value ≡ [ value / 128 + 128, value % 128 ]
+encode_two value large small = grind_qf
+
+pub encode_short : (value : ℕ) → value < 2 ^ 56
+    → encode value ≡ groups (size value - 1) (value / 128) ++ [ value % 128 ]
+encode_short value small = grind_qf
+
+pub encode_long : (value : ℕ) → 2 ^ 56 ≤ value
+    → (encode value ≡ groups 8 (value / 256) ++ [ value % 256 ]) × (size value ≡ 9)
+encode_long value large = grind_qf

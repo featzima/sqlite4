@@ -1,40 +1,63 @@
 """Checks that the prover refuses every planted bug, and for the reason that was planted.
 
-It edits the copy of the project that docker/run.sh makes, and never the real files.
+Each case is a copy of its crate with an edit in it. The copies stand in /src/planted, beside the copy of
+the project that docker/run.sh makes, and Bazel proves them all at once.
 Some edits are harmless and have to prove, which shows that a refusal comes from the bug itself.
 """
+import json
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from cases import CASES
 
 copy = Path("/src")
+planted = copy / "planted"
 
 
-def attempt(case):
-    """Builds the edited crate. Returns None if that ends as it should, and otherwise what went wrong."""
-    folder = copy / case.target.removeprefix("//")
-    originals = {}
-    try:
-        for name, old, new in case.edits:
-            file = folder / name
-            text = file.read_text()
-            originals.setdefault(file, text)
-            if old not in text:
-                return f"{name} doesn't have the text: {old}"
-            file.write_text(text.replace(old, new))
-        done = subprocess.run(["bazel", "build", "--noshow_progress", case.target], cwd=copy, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    finally:
-        for file, text in originals.items():
-            file.write_text(text)
+def plant(number, case):
+    """Copies the case's crate, edits the copy and returns its label."""
+    source = copy / case.target.removeprefix("//")
+    folder = planted / str(number)
+    shutil.copytree(source, folder)
+    for name, old, new in case.edits:
+        file = folder / name
+        text = file.read_text()
+        if old not in text:
+            raise SystemExit(f"{case.target}, {case.title}: {name} doesn't have the text: {old}")
+        file.write_text(text.replace(old, new))
+    return f"//planted/{number}:{source.name}"
+
+
+def build(labels):
+    """Builds all of them. Returns which ones succeeded, and what the failed steps of each one said."""
+    with tempfile.NamedTemporaryFile() as events:
+        subprocess.run(["bazel", "build", "--keep_going", "--noshow_progress", "--ui_event_filters=-info,-stderr,-error",
+                        f"--build_event_json_file={events.name}", *labels], cwd=copy, stderr=subprocess.DEVNULL)
+        succeeded, said = set(), defaultdict(str)
+        for event in map(json.loads, events):
+            if done := event["id"].get("targetCompleted"):
+                if event.get("completed", {}).get("success"):
+                    succeeded.add(done["label"])
+            elif done := event["id"].get("actionCompleted"):
+                for stream in "stdout", "stderr":
+                    if uri := event["action"].get(stream, {}).get("uri"):
+                        said[done["label"]] += Path(unquote(urlparse(uri).path)).read_text(errors="replace")
+    return succeeded, said
+
+
+def judge(case, succeeded, said):
+    """Returns None if the build ended as it should, and otherwise what went wrong."""
     if case.refused is None:
-        return None if done.returncode == 0 else f"a harmless edit was refused:\n{done.stdout}"
-    if done.returncode == 0:
+        return None if succeeded else f"a harmless edit was refused:\n{said}"
+    if succeeded:
         return "THE BUG WAS PROVEN"
-    return None if case.refused in done.stdout else f"refused, but not for `{case.refused}`:\n{done.stdout}"
+    return None if case.refused in said else f"refused, but not for `{case.refused}`:\n{said}"
 
 
 def main():
@@ -42,16 +65,21 @@ def main():
         raise SystemExit("run this with docker/run.sh prove")
     wanted = sys.argv[1:]
     cases = [case for case in CASES if not wanted or case.target in wanted]
+    shutil.rmtree(planted, ignore_errors=True)
+    start = time.monotonic()
+    try:
+        labels = [plant(number, case) for number, case in enumerate(cases)]
+        succeeded, said = build(labels)
+    finally:
+        shutil.rmtree(planted, ignore_errors=True)
     failures = 0
-    for case in cases:
-        start = time.monotonic()
-        problem = attempt(case)
-        outcome = "refused" if case.refused else "still proves"
-        print(f"{'FAILED' if problem else outcome}: {case.target}, {case.title} ({time.monotonic() - start:.0f} s)", flush=True)
+    for case, label in zip(cases, labels):
+        problem = judge(case, label in succeeded, said[label])
+        print(f"{'FAILED' if problem else 'refused' if case.refused else 'still proves'}: {case.target}, {case.title}")
         if problem:
             failures += 1
             print(problem)
-    print(f"{len(cases)} edits tried, {failures} ended wrongly")
+    print(f"{len(cases)} edits tried, {failures} ended wrongly ({time.monotonic() - start:.0f} s)")
     sys.exit(failures > 0 or not cases)
 
 

@@ -1,0 +1,105 @@
+//! SQLite's variable-length integers. Small ones take one byte, and the longest take nine.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.bytes.specs use splice };
+
+/// Reads the integer at the start of `bytes`. Gives it and its length, or `None` if the bytes end too early.
+pub fn read(bytes: &[u8]) -> Option<(u64, usize)>
+    ensures { result ≡ specs.varint bytes.now }
+{
+    let mut value = 0u64;
+    let mut taken = 0usize;
+    while taken < 8 {
+        if taken >= bytes.len() {
+            return None;
+        }
+        let byte = bytes[taken];
+        if byte < 128 {
+            return Some((value * 128 + byte as u64, taken + 1));
+        }
+        value = value * 128 + (byte - 128) as u64;
+        taken += 1;
+    }
+    if bytes.len() <= 8 {
+        return None;
+    }
+    Some((value * 256 + bytes[8] as u64, 9))
+}
+
+/// How many bytes `write` writes for `value`.
+pub fn size(value: u64) -> usize
+    ensures { result ≡ specs.size value }
+{
+    if value < 1 << 7 {
+        1
+    } else if value < 1 << 14 {
+        2
+    } else if value < 1 << 21 {
+        3
+    } else if value < 1 << 28 {
+        4
+    } else if value < 1 << 35 {
+        5
+    } else if value < 1 << 42 {
+        6
+    } else if value < 1 << 49 {
+        7
+    } else if value < 1 << 56 {
+        8
+    } else {
+        9
+    }
+}
+
+/// Writes the shortest form of `value` at `start`, and gives where it ends.
+#[inline]
+pub fn write(bytes: &mut [u8], start: usize, value: u64) -> usize
+    requires { start + specs.size value ≤ length bytes.old }
+    ensures place { result ≡ start + specs.size value }
+    ensures wrote { bytes.new ≡ splice start (specs.encode value) bytes.old }
+{
+    if value < 1 << 7 {
+        bytes[start] = value as u8;
+        start + 1
+    } else if value < 1 << 14 {
+        bytes[start] = (value / 128 + 128) as u8;
+        bytes[start + 1] = (value % 128) as u8;
+        start + 2
+    } else {
+        write_long(bytes, start, value)
+    }
+}
+
+/// Writes an integer of any size. It stays out of line, which keeps `write` small where it is called.
+#[inline(never)]
+fn write_long(bytes: &mut [u8], start: usize, value: u64) -> usize
+    requires { start + specs.size value ≤ length bytes.old }
+    ensures place { result ≡ start + specs.size value }
+    ensures wrote { bytes.new ≡ splice start (specs.encode value) bytes.old }
+{
+    let last = start + size(value) - 1;
+    if value < 1 << 56 {
+        write_groups(bytes, start, last, value / 128);
+        bytes[last] = (value % 128) as u8;
+    } else {
+        write_groups(bytes, start, last, value / 256);
+        bytes[last] = (value % 256) as u8;
+    }
+    last + 1
+}
+
+/// Fills `start .. end` with the lowest groups of seven bits, the highest first, each as a byte that isn't the last.
+fn write_groups(bytes: &mut [u8], start: usize, end: usize, value: u64)
+    requires { (start ≤ end) × (end ≤ length bytes.old) }
+    ensures { bytes.new ≡ splice start (specs.groups (end - start) value) bytes.old }
+{
+    let mut place = end;
+    let mut left = value;
+    while place > start {
+        place -= 1;
+        bytes[place] = (left % 128 + 128) as u8;
+        left /= 128;
+    }
+}

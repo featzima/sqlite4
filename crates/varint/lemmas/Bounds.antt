@@ -1,0 +1,24 @@
+-- How many bytes an integer takes when it is read.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.varint.specs use varint, varint_after
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, false, inl, inr, length, ltb, refl, true, ◌∷◌, ◌≡◌, ◌⊎◌
+
+read_after-bounds : (more taken before : ℕ) (bytes : List ℕ) (value size : ℕ)
+    → varint_after more taken before bytes ≡ Some (value, size)
+    → (taken < size) × (size ≤ taken + length bytes) × (size ≤ taken + more + 1)
+read_after-bounds more taken before [] value size reads = absurd (grind reads)
+read_after-bounds zero taken before (byte ∷ rest) value size reads = grind reads
+read_after-bounds (suc more) taken before (byte ∷ rest) value size reads =
+    let either : (byte < 128) ⊎ (128 ≤ byte) = omega in
+    elim either [
+      | inl last ↦ grind (reads, last)
+      | inr goes_on ↦
+        let on : varint_after more (taken + 1) (before * 128 + (byte - 128)) rest ≡ Some (value, size) =
+            grind (reads, goes_on) in
+        omega (read_after-bounds more (taken + 1) (before * 128 + (byte - 128)) rest value size on)
+    ]
+
+pub read-bounds : (bytes : List ℕ) (value size : ℕ) → varint bytes ≡ Some (value, size)
+    → (0 < size) × (size ≤ length bytes) × (size ≤ 9)
+read-bounds bytes value size reads = omega (read_after-bounds 8 0 0 bytes value size reads)

@@ -1,0 +1,36 @@
+-- SQLite's variable-length integers, from "Record Format" in https://www.sqlite.org/fileformat2.html
+
+pub mod Lemmas
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, ltb, ◌++◌, ◌∷◌
+
+-- Reads on after `taken` bytes that gave `before`. Each of the next `more` bytes holds seven bits, the
+-- highest first, and one below 128 is the last. The byte after those holds eight bits.
+abbrev pub varint_after : (more taken before : ℕ) → List ℕ → Option (ℕ × ℕ)
+varint_after _ _ _ [] = None
+varint_after zero taken before (byte ∷ _) = Some (before * 256 + byte, taken + 1)
+varint_after (suc more) taken before (byte ∷ rest) =
+    cond (ltb byte 128) (Some (before * 128 + byte, taken + 1))
+        (varint_after more (taken + 1) (before * 128 + (byte - 128)) rest)
+
+-- The integer at the start of these bytes and its length, one to nine. None if the bytes end too early.
+abbrev pub varint : List ℕ → Option (ℕ × ℕ)
+varint = varint_after 8 0 0
+
+-- The length of an integer's shortest form.
+abbrev pub size : ℕ → ℕ
+size value =
+    cond (ltb value (2 ^ 7)) 1 (cond (ltb value (2 ^ 14)) 2 (cond (ltb value (2 ^ 21)) 3
+    (cond (ltb value (2 ^ 28)) 4 (cond (ltb value (2 ^ 35)) 5 (cond (ltb value (2 ^ 42)) 6
+    (cond (ltb value (2 ^ 49)) 7 (cond (ltb value (2 ^ 56)) 8 9)))))))
+
+-- The lowest `count` groups of seven bits, the highest first, as bytes that aren't the last.
+abbrev pub groups : (count value : ℕ) → List ℕ
+groups zero _ = []
+groups (suc count) value = (value / 128 ^ count % 128 + 128) ∷ groups count value
+
+-- The shortest form of an integer below 2 ^ 64.
+abbrev pub encode : ℕ → List ℕ
+encode value =
+    cond (ltb value (2 ^ 56)) (groups (size value - 1) (value / 128) ++ [ value % 128 ])
+        (groups 8 (value / 256) ++ [ value % 256 ])

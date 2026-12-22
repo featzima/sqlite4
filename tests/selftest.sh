@@ -24,3 +24,5 @@ caught "a missing line of output" "1 of 4 lines differ, first line 4" \
   python3 tests/diff/compare.py cat "head -n 3" tests/diff/planted.sql
 caught "a different exit status" "exit status 0 and 1" \
   python3 tests/diff/compare.py true false tests/diff/planted.sql
+caught "one wrong line for each command of codec" "100000 lines compared, 4 of 4 parts differ" \
+  tests/codec/run.sh tests/codec/planted.sh "$sqlite/codec" 1

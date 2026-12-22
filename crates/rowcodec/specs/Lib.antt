@@ -1,0 +1,124 @@
+-- SQLite's rows as bytes, from "Record Format" in https://www.sqlite.org/fileformat2.html
+--
+-- A record is a header and then its columns' contents. The header is its own length and one type for each column,
+-- all as variable-length integers.
+
+pub mod Lemmas
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, pos, take, ℤ, ◌++◌, ◌∷◌
+from RattleIntegers.Integer use negsuc
+
+-- ---- Types
+
+-- How many bytes a column of this type takes.
+abbrev pub content_size : ℕ → ℕ
+content_size type =
+    cond (leb 12 type) ((type - 12) / 2)
+        (cond (leb type 4) type (cond (eqb type 5) 6 (cond (leb type 7) 8 0)))
+
+-- The bits of a double that is no number. SQLite reads each of them as NULL.
+abbrev pub is_nan : ℕ → Bool
+is_nan bits = ltb (2047 * 2 ^ 52) (bits % 2 ^ 63)
+
+abbrev pub real : ℕ → Value
+real bits = cond (is_nan bits) Null (Real bits)
+
+-- What these bytes mean in a column of this type. Types 10 and 11 are reserved, and SQLite reads them as NULL.
+abbrev pub value : (type : ℕ) → List ℕ → Value
+value type content =
+    cond (leb 12 type)
+        (cond (eqb (type % 2) 0) (Blob (record { now = content })) (Text (record { now = content })))
+        (cond (eqb type 0) Null
+            (cond (leb type 6) (Integer (signed (8 * content_size type) (of_big_endian content)))
+                (cond (eqb type 7) (real (of_big_endian content))
+                    (cond (leb type 9) (Integer (pos (type - 8))) Null))))
+
+-- ---- Reading
+
+abbrev pub before : Value → Option (List Value) → Option (List Value)
+before _ None = None
+before value (Some row) = Some (value ∷ row)
+
+-- The first `wanted` columns, or all if there are fewer. None if they are damaged. Like SQLite, this doesn't look at
+-- what follows the last one, except that a header with no more columns has to leave no more contents.
+abbrev pub columns : (wanted : ℕ) (header contents : List ℕ) → Option (List Value)
+columns _ [] [] = Some []
+columns _ [] (_ ∷ _) = None
+columns zero (_ ∷ _) _ = Some []
+columns (suc wanted) (byte ∷ bytes) contents =
+    elim (varint (byte ∷ bytes)) [
+      | None ↦ None
+      | Some column ↦
+        cond (ltb (length contents) (content_size column.0)) None
+            (before (value column.0 (take (content_size column.0) contents))
+                (columns wanted (drop column.1 (byte ∷ bytes)) (drop (content_size column.0) contents)))
+    ]
+
+-- The first `wanted` columns of a record. SQLite never writes a length of 0, but reads it as a row with no columns.
+abbrev pub decode : (wanted : ℕ) → List ℕ → Option (List Value)
+decode wanted bytes =
+    elim (varint bytes) [
+      | None ↦ None
+      | Some header ↦
+        cond (eqb header.0 0) (Some [])
+            (cond (ltb (length bytes) header.0) None
+                (cond (leb header.0 header.1) None
+                    (columns wanted (drop header.1 (take header.0 bytes)) (drop header.0 bytes))))
+    ]
+
+-- ---- Writing
+
+-- An integer needs `count` bytes if this is below 2 ^ (8 * count - 1).
+abbrev pub reach : ℤ → ℕ
+reach (pos n) = n
+reach (negsuc n) = n
+
+-- The type that takes the fewest bytes.
+abbrev pub integer_type : ℤ → ℕ
+integer_type n =
+    cond (ltb (unsigned 64 n) 2) (8 + unsigned 64 n)
+        (cond (ltb (reach n) (2 ^ 7)) 1 (cond (ltb (reach n) (2 ^ 15)) 2 (cond (ltb (reach n) (2 ^ 23)) 3
+        (cond (ltb (reach n) (2 ^ 31)) 4 (cond (ltb (reach n) (2 ^ 47)) 5 6)))))
+
+abbrev pub type_of : Value → ℕ
+type_of Null = 0
+type_of (Integer n) = integer_type n
+type_of (Real bits) = cond (is_nan bits) 0 7
+type_of (Text text) = 2 * length text.now + 13
+type_of (Blob blob) = 2 * length blob.now + 12
+
+abbrev pub content : Value → List ℕ
+content Null = []
+content (Integer n) = big_endian (content_size (integer_type n)) (unsigned 64 n)
+content (Real bits) = cond (is_nan bits) [] (big_endian 8 bits)
+content (Text text) = text.now
+content (Blob blob) = blob.now
+
+abbrev pub types : List Value → List ℕ
+types [] = []
+types (value ∷ row) = encode_varint (type_of value) ++ types row
+
+abbrev pub contents : List Value → List ℕ
+contents [] = []
+contents (value ∷ row) = content value ++ contents row
+
+-- The length of a header whose types take `count` bytes. It counts the bytes of the length itself.
+abbrev pub header_size : (count : ℕ) → ℕ
+header_size count =
+    cond (eqb (varint_size (count + varint_size count)) (varint_size count)) (count + varint_size count)
+        (count + varint_size count + 1)
+
+abbrev pub encode : List Value → List ℕ
+encode row = encode_varint (header_size (length (types row))) ++ types row ++ contents row
+
+-- How many bytes SQLite allows in a record. This is its default limit, SQLITE_MAX_LENGTH.
+abbrev pub longest : ℕ
+longest = 1000000000
+
+abbrev pub allowed : (size : ℕ) → Option ℕ
+allowed size = cond (leb size longest) (Some size) None

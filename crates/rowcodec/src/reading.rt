@@ -1,0 +1,79 @@
+//! From a record to a row.
+
+use crate::{Value, content_size, is_nan};
+use bytes::read_number;
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+ghost { from Rattle.core.specs.Numbers.Int use signed };
+
+/// Reads the first `wanted` columns of a record into `row`, or all if there are fewer. `false` if they are damaged.
+pub fn read<'a>(record: &'a [u8], wanted: usize, row: &mut Vec<Value<'a>>) -> bool
+    ensures { specs.decode wanted record.now ≡ cond result (Some row.new) None }
+{
+    row.clear();
+    let Some((size, start)) = varint::read(record) else {
+        return false;
+    };
+    if size == 0 {
+        return true;
+    }
+    if size > record.len() as u64 || size <= start as u64 {
+        return false;
+    }
+    let (head, contents) = record.split_at(size as usize);
+    read_columns(&head[start..], contents, wanted, row)
+}
+
+fn read_columns<'a>(header: &'a [u8], contents: &'a [u8], wanted: usize, row: &mut Vec<Value<'a>>) -> bool
+    requires { row.old ≡ [] }
+    ensures { specs.columns wanted header.now contents.now ≡ cond result (Some row.new) None }
+{
+    let mut header = header;
+    let mut contents = contents;
+    let mut left = wanted;
+    while left > 0 && !header.is_empty() {
+        let Some((kind, used)) = varint::read(header) else {
+            return false;
+        };
+        let size = content_size(kind);
+        if size > contents.len() as u64 {
+            return false;
+        }
+        let (content, rest) = contents.split_at(size as usize);
+        row.push(value(kind, content));
+        header = &header[used..];
+        contents = rest;
+        left -= 1;
+    }
+    !header.is_empty() || contents.is_empty()
+}
+
+fn value(kind: u64, content: &[u8]) -> Value<'_>
+    requires { length content.now ≡ specs.content_size kind }
+    ensures { result ≡ specs.value kind content.now }
+{
+    if kind >= 12 {
+        if kind % 2 == 0 { Value::Blob(content) } else { Value::Text(content) }
+    } else if kind == 0 {
+        Value::Null
+    } else if kind <= 6 {
+        Value::Integer(integer(content))
+    } else if kind == 7 {
+        let bits = read_number(content);
+        if is_nan(bits) { Value::Null } else { Value::Real(bits) }
+    } else if kind <= 9 {
+        Value::Integer(kind as i64 - 8)
+    } else {
+        Value::Null
+    }
+}
+
+/// A number in two's complement. Its sign is the first bit, so it moves to the top and back.
+#[inline]
+fn integer(content: &[u8]) -> i64
+    requires { (0 < length content.now) × (length content.now ≤ 8) }
+    ensures { result ≡ signed (8 * length content.now) (of_big_endian content.now) }
+{
+    let shift = 64 - 8 * content.len();
+    (read_number(content) << shift).cast_signed() >> shift
+}

@@ -1,0 +1,63 @@
+-- Numbers as bytes, the highest first.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.bytes.specs.Lemmas.Splice use set_before
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from RattleGenerated.Prelude use List, [], length, refl, ◌∷◌, ◌≡◌
+from native.List use set
+from native.Nat use
+    div-add-mod', div-div-eq-div-mul, mod-eq-sub-div-mul, pow-add, pow-le-pow_right, pow-suc
+from std.Path use ap, sym, ◌∙◌
+
+pub length-big_endian : (count n : ℕ) → length (big_endian count n) ≡ count
+length-big_endian zero _ = refl
+length-big_endian (suc count) n = omega (length-big_endian count n)
+
+-- A number of `count` bytes becomes one of `count + 1`.
+pub one_more_byte : (count n byte : ℕ) → n < 256 ^ count → byte < 256 → n * 256 + byte < 256 ^ (count + 1)
+one_more_byte count n byte small fits =
+    let next : count + 1 ≡ suc count = omega in
+    let power : 256 ^ (count + 1) ≡ 256 ^ count * 256 = ap (λ n. 256 ^ n) next ∙ pow-suc 256 count in
+    rw power omega
+
+pub fits_in_eight : (count n byte : ℕ) → count < 8 → n < 256 ^ count → byte < 256 → n * 256 + byte < 2 ^ 64
+fits_in_eight count n byte few small fits =
+    let below : count ≤ 7 = omega few in
+    let most : 256 ^ count ≤ 256 ^ 7 = pow-le-pow_right {n = 256} omega below in
+    omega (most, small, fits)
+
+pub next_byte_down : (n count : ℕ) → n / 2 ^ (8 * count) / 256 ≡ n / 2 ^ (8 * suc count)
+next_byte_down n count =
+    let more : 8 * suc count ≡ 8 * count + 8 = omega in
+    div-div-eq-div-mul n (2 ^ (8 * count)) 256
+        ∙ ap (λ it. n / it) (sym (ap (λ k. 2 ^ k) more ∙ pow-add 2 (8 * count) 8))
+
+-- Writes one more byte in front of the lowest `count`.
+pub set_next_byte : (place next count n : ℕ) (bytes : List ℕ) → next ≡ place + 1 → next + count ≤ length bytes
+    → set (splice next (big_endian count n) bytes) place (n / 2 ^ (8 * count) % 256)
+      ≡ splice place (big_endian (suc count) n) bytes
+set_next_byte place next count n bytes is fits =
+    set_before place next (n / 2 ^ (8 * count) % 256) (big_endian count n) bytes is
+        (omega (fits, length-big_endian count n))
+
+pub unit_of_bytes : (count : ℕ) → 2 ^ (8 * count) ≡ 256 ^ count
+unit_of_bytes zero = refl
+unit_of_bytes (suc count) =
+    let more : 8 * suc count ≡ 8 * count + 8 = omega in
+    ap (λ k. 2 ^ k) more ∙ pow-add 2 (8 * count) 8 ∙ ap (λ n. n * 256) (unit_of_bytes count) ∙ sym (pow-suc 256 count)
+
+-- The lowest `count` bytes of a number, read again.
+pub read-big_endian : (count n : ℕ) → of_big_endian (big_endian count n) ≡ n % 256 ^ count
+read-big_endian zero n = omega
+read-big_endian (suc count) n =
+    let unit : ℕ = 256 ^ count in
+    let power : 2 ^ (8 * count) ≡ unit = unit_of_bytes count in
+    let whole : n / unit * unit + n % unit ≡ n = div-add-mod' n unit in
+    let digits : n / unit * unit ≡ (n / unit / 256 * 256 + n / unit % 256) * unit =
+        ap (λ n. n * unit) (sym (div-add-mod' (n / unit) 256)) in
+    let nested : n / (unit * 256) * (unit * 256) ≡ n / unit / 256 * (unit * 256) =
+        ap (λ n. n * (unit * 256)) (sym (div-div-eq-div-mul n unit 256)) in
+    let rest : n % (unit * 256) ≡ n - n / (unit * 256) * (unit * 256) = mod-eq-sub-div-mul n (unit * 256) in
+    rw (length-big_endian count n, read-big_endian count n, power, pow-suc 256 count)
+        (omega (whole, digits, nested, rest))

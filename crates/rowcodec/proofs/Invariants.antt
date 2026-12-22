@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.bytes.specs use splice
+from Rattle.rowcodec.crate.given use
+    reading-read_columns-given, writing-size-given, writing-write_contents-given, writing-write_types-given
+from Rattle.rowcodec.specs use columns, contents, longest, types
+from Rattle.rowcodec.specs.Lemmas.Columns use behind
+from RattleGenerated.Prelude use length, ◌≡◌
+
+-- The columns in `row`, and then those that are left, are the whole answer.
+abbrev pub reading-read_columns {𝓁} : reading-read_columns-given {𝓁, _}
+reading-read_columns = record {
+  loop-left = λ now.
+    columns now.args.wanted now.args.header.now now.args.contents.now
+    ≡ behind now.row.old (columns now.left now.header.now now.contents.now);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub writing-size {𝓁} : writing-size-given {𝓁, _}
+writing-size = record {
+  loop-value = λ now.
+    (now.types + length (types now.value-iterator) ≡ length (types now.row.now))
+    × (now.contents + length (contents now.value-iterator) ≡ length (contents now.row.now))
+    × (now.types + now.contents ≤ longest);
+}
+
+-- Writing what is left gives the whole answer.
+abbrev pub writing-write_types {𝓁} : writing-write_types-given {𝓁, _}
+writing-write_types = record {
+  loop-value = λ now.
+    (now.place + length (types now.value-iterator) ≡ now.args.start + length (types now.args.row.now))
+    × (length now.bytes.old ≡ length now.args.bytes.old)
+    × (length (contents now.value-iterator) ≤ longest)
+    × (splice now.place (types now.value-iterator) now.bytes.old
+       ≡ splice now.args.start (types now.args.row.now) now.args.bytes.old);
+}
+
+abbrev pub writing-write_contents {𝓁} : writing-write_contents-given {𝓁, _}
+writing-write_contents = record {
+  loop-value = λ now.
+    (now.place + length (contents now.value-iterator) ≡ now.args.start + length (contents now.args.row.now))
+    × (length now.bytes.old ≡ length now.args.bytes.old)
+    × (splice now.place (contents now.value-iterator) now.bytes.old
+       ≡ splice now.args.start (contents now.args.row.now) now.args.bytes.old);
+}

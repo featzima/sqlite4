@@ -1,0 +1,293 @@
+//! codec COMMAND [NUMBER]: runs the crates varint and rowcodec on lines of text.
+//!
+//! sqlite.c, beside this folder, has the same commands, and cases.py writes the lines.
+
+#![dialect(Rust)]
+
+use rowcodec::Value;
+use std::io::{Read, Write};
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    let command = arguments.next().unwrap_or_default();
+    let number = arguments.next().and_then(|it| it.parse().ok()).unwrap_or(0);
+    let mut out = Vec::new();
+    if command == "longest" {
+        longest(number, &mut out);
+    } else {
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        let lines = lines_of(&input);
+        match command.as_str() {
+            "read-varints" => read_varints(&lines, &mut out),
+            "write-varints" => write_varints(&lines, &mut out),
+            "read-rows" => read_rows(&lines, &mut out),
+            "write-rows" => write_rows(&lines, &mut out),
+            "time-read-varints" => time_read_varints(&lines, number, &mut out),
+            "time-write-varints" => time_write_varints(&lines, number, &mut out),
+            "time-read-rows" => time_read_rows(&lines, number, &mut out),
+            "time-write-rows" => time_write_rows(&lines, number, &mut out),
+            _ => panic!("no such command"),
+        }
+    }
+    std::io::stdout().write_all(&out).unwrap();
+}
+
+// ---- Text
+
+fn lines_of(input: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (place, &byte) in input.iter().enumerate() {
+        if byte == b'\n' {
+            lines.push(&input[start..place]);
+            start = place + 1;
+        }
+    }
+    lines
+}
+
+fn digit(byte: u8) -> u8 {
+    if byte <= b'9' { byte - b'0' } else { byte - b'a' + 10 }
+}
+
+fn unhex(text: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for place in 0..text.len() / 2 {
+        bytes.push(digit(text[2 * place]) * 16 + digit(text[2 * place + 1]));
+    }
+    bytes
+}
+
+fn hex(bytes: &[u8], out: &mut Vec<u8>) {
+    let digits = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(digits[(byte / 16) as usize]);
+        out.push(digits[(byte % 16) as usize]);
+    }
+}
+
+fn number_of(text: &[u8], base: u64) -> u64 {
+    let mut number = 0;
+    for &byte in text {
+        number = number * base + digit(byte) as u64;
+    }
+    number
+}
+
+/// One column of a line. It owns its bytes, which a `Value` borrows.
+enum Column {
+    Null,
+    Integer(i64),
+    Real(u64),
+    Text(Vec<u8>),
+    Blob(Vec<u8>),
+}
+
+fn column_of(text: &[u8]) -> Column {
+    let rest = &text[1..];
+    match text[0] {
+        b'n' => Column::Null,
+        b'i' if rest[0] == b'-' => Column::Integer(0i64.wrapping_sub(number_of(&rest[1..], 10) as i64)),
+        b'i' => Column::Integer(number_of(rest, 10) as i64),
+        b'r' => Column::Real(number_of(rest, 16)),
+        b't' => Column::Text(unhex(rest)),
+        _ => Column::Blob(unhex(rest)),
+    }
+}
+
+fn columns_of(line: &[u8]) -> Vec<Column> {
+    line.split(|&byte| byte == b' ').map(column_of).collect()
+}
+
+fn row_of(columns: &[Column]) -> Vec<Value<'_>> {
+    let mut row = Vec::with_capacity(columns.len());
+    for column in columns {
+        row.push(match column {
+            Column::Null => Value::Null,
+            Column::Integer(number) => Value::Integer(*number),
+            Column::Real(bits) => Value::Real(*bits),
+            Column::Text(text) => Value::Text(text),
+            Column::Blob(blob) => Value::Blob(blob),
+        });
+    }
+    row
+}
+
+fn print_value(value: Value<'_>, out: &mut Vec<u8>) {
+    match value {
+        Value::Null => out.push(b'n'),
+        Value::Integer(number) => write!(out, "i{number}").unwrap(),
+        Value::Real(bits) => write!(out, "r{bits:016x}").unwrap(),
+        Value::Text(text) => {
+            out.push(b't');
+            hex(text, out);
+        }
+        Value::Blob(blob) => {
+            out.push(b'b');
+            hex(blob, out);
+        }
+    }
+}
+
+/// How many columns are wanted, and a record
+fn wanted_of(line: &[u8]) -> (usize, Vec<u8>) {
+    let space = line.iter().position(|&byte| byte == b' ').unwrap();
+    (number_of(&line[..space], 10) as usize, unhex(&line[space + 1..]))
+}
+
+/// Writes a row's record at the start of a buffer, which grows if it has to. Gives its size.
+fn write_row(row: &[Value<'_>], record: &mut Vec<u8>) -> Option<usize> {
+    assert!(!row.is_empty());
+    let size = rowcodec::size(row)?;
+    if record.len() < size {
+        record.resize(size, 0);
+    }
+    rowcodec::write(record, 0, row);
+    Some(size)
+}
+
+// ---- One line for each line
+
+fn read_varints(lines: &[&[u8]], out: &mut Vec<u8>) {
+    for line in lines {
+        match varint::read(&unhex(line)) {
+            Some((value, size)) => writeln!(out, "{value} {size}").unwrap(),
+            None => out.extend_from_slice(b"short\n"),
+        }
+    }
+}
+
+fn write_varints(lines: &[&[u8]], out: &mut Vec<u8>) {
+    let mut bytes = [0; 9];
+    for line in lines {
+        let size = varint::write(&mut bytes, 0, number_of(line, 10));
+        hex(&bytes[..size], out);
+        out.push(b'\n');
+    }
+}
+
+fn read_rows(lines: &[&[u8]], out: &mut Vec<u8>) {
+    for line in lines {
+        let (wanted, record) = wanted_of(line);
+        let mut row = Vec::new();
+        if rowcodec::read(&record, wanted, &mut row) {
+            for (place, &value) in row.iter().enumerate() {
+                if place > 0 {
+                    out.push(b' ');
+                }
+                print_value(value, out);
+            }
+            out.push(b'\n');
+        } else {
+            out.extend_from_slice(b"damaged\n");
+        }
+    }
+}
+
+fn write_rows(lines: &[&[u8]], out: &mut Vec<u8>) {
+    let mut record = Vec::new();
+    for line in lines {
+        let columns = columns_of(line);
+        let row = row_of(&columns);
+        let size = write_row(&row, &mut record).unwrap();
+        hex(&record[..size], out);
+        out.push(b'\n');
+    }
+}
+
+/// Whether a row of one blob with this many bytes can be written.
+fn longest(size: usize, out: &mut Vec<u8>) {
+    let blob = vec![0; size];
+    match write_row(&[Value::Blob(&blob)], &mut Vec::new()) {
+        Some(size) => writeln!(out, "{size} bytes").unwrap(),
+        None => out.extend_from_slice(b"too long\n"),
+    }
+}
+
+// ---- The same work many times, for bench/phase1.py
+
+/// Copies the parts to one place, one behind the other, and gives their ends.
+fn gather(parts: impl Iterator<Item = Vec<u8>>) -> (Vec<u8>, Vec<usize>) {
+    let mut together = Vec::new();
+    let mut ends = Vec::new();
+    for part in parts {
+        together.extend_from_slice(&part);
+        ends.push(together.len());
+    }
+    (together, ends)
+}
+
+fn slices<'a>(together: &'a [u8], ends: &[usize]) -> Vec<&'a [u8]> {
+    let mut start = 0;
+    let mut slices = Vec::new();
+    for &end in ends {
+        slices.push(&together[start..end]);
+        start = end;
+    }
+    slices
+}
+
+fn time_read_varints(lines: &[&[u8]], times: usize, out: &mut Vec<u8>) {
+    let (together, ends) = gather(lines.iter().map(|line| unhex(line)));
+    let parts = slices(&together, &ends);
+    let mut sum = 0u64;
+    for _ in 0..times {
+        for part in &parts {
+            if let Some((value, size)) = varint::read(part) {
+                sum = sum.wrapping_add(value).wrapping_add(size as u64);
+            }
+        }
+    }
+    writeln!(out, "{sum}").unwrap();
+}
+
+fn time_write_varints(lines: &[&[u8]], times: usize, out: &mut Vec<u8>) {
+    let values: Vec<u64> = lines.iter().map(|line| number_of(line, 10)).collect();
+    let mut bytes = vec![0; 9 * values.len() + 1];
+    let mut sum = 0u64;
+    for _ in 0..times {
+        let mut place = 0;
+        for &value in &values {
+            place = varint::write(&mut bytes, place, value);
+        }
+        sum = sum.wrapping_add(place as u64).wrapping_add(bytes[place / 2] as u64);
+    }
+    writeln!(out, "{sum}").unwrap();
+}
+
+fn time_read_rows(lines: &[&[u8]], times: usize, out: &mut Vec<u8>) {
+    let wanted = wanted_of(lines[0]).0;
+    let (together, ends) = gather(lines.iter().map(|line| wanted_of(line).1));
+    let records = slices(&together, &ends);
+    let mut row = Vec::new();
+    let mut sum = 0u64;
+    for _ in 0..times {
+        for record in &records {
+            assert!(rowcodec::read(record, wanted, &mut row));
+            for &value in &row {
+                sum = sum.wrapping_add(match value {
+                    Value::Null => 1,
+                    Value::Integer(number) => number as u64,
+                    Value::Real(bits) => bits,
+                    Value::Text(text) => text.len() as u64,
+                    Value::Blob(blob) => blob.len() as u64,
+                });
+            }
+        }
+    }
+    writeln!(out, "{sum}").unwrap();
+}
+
+fn time_write_rows(lines: &[&[u8]], times: usize, out: &mut Vec<u8>) {
+    let columns: Vec<Vec<Column>> = lines.iter().map(|line| columns_of(line)).collect();
+    let rows: Vec<Vec<Value<'_>>> = columns.iter().map(|it| row_of(it)).collect();
+    let mut record = Vec::new();
+    let mut size = None;
+    for _ in 0..times {
+        for row in &rows {
+            size = write_row(row, &mut record);
+        }
+    }
+    writeln!(out, "{}", size.unwrap()).unwrap();
+}

@@ -1,0 +1,35 @@
+-- Reading the columns one at a time.
+
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Rattle.rowcodec.specs use before, columns, content_size, value
+from Rattle.rowcodec.types use Value
+from Rattle.varint.specs use varint
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, false, length, ltb, refl, take, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym
+
+-- These columns, and then the others if they are good.
+abbrev pub behind : List Value → Option (List Value) → Option (List Value)
+behind _ None = None
+behind done (Some rest) = Some (done ++ rest)
+
+pub behind-nil : (rest : Option (List Value)) → behind [] rest ≡ rest
+behind-nil None = refl
+behind-nil (Some rest) = refl
+
+pub behind_one_more : (done : List Value) (next : Value) (rest : Option (List Value))
+    → behind (done ++ [ next ]) rest ≡ behind done (before next rest)
+behind_one_more done next None = refl
+behind_one_more done next (Some rest) = ap Some (append_assoc done [ next ] rest)
+
+-- One more column, when it is good.
+pub one_column : (wanted kind used : ℕ) (header contents : List ℕ) → varint header ≡ Some (kind, used)
+    → content_size kind ≤ length contents
+    → columns (suc wanted) header contents
+      ≡ before (value kind (take (content_size kind) contents))
+          (columns wanted (drop used header) (drop (content_size kind) contents))
+one_column wanted kind used [] contents reads fits = absurd (grind reads)
+one_column wanted kind used (byte ∷ bytes) contents reads fits =
+    let enough : ltb (length contents) (content_size kind) ≡ false = grind fits in
+    rw (reads, enough) refl

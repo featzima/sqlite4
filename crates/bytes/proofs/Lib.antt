@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.bytes.crate.needs use
+    copy-returns-clause-wrote-goal, write_number-loop-place-init-goal, write_number-loop-place-preserved-goal
+from Rattle.bytes.specs.Lemmas.BigEndian use fits_in_eight, next_byte_down, one_more_byte, set_next_byte
+from Rattle.bytes.specs.Lemmas.Splice use lent_is_splice, splice-nil
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.bytes.specs use splice
+from Rattle.core.specs.Numbers.Bits use big_endian
+from RattleGenerated.Prelude use length, refl, ◌≡◌
+from native.List use set
+from native.Nat use div-one
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = auto
+
+pub copy-returns-clause-wrote {𝓁} : copy-returns-clause-wrote-goal {𝓁}
+copy-returns-clause-wrote known =
+    let ended : known.end.result ≡ known.args.start + length known.args.content.now =
+        omega only (known.end.is, known.len.ensures.value) in
+    rw (known.end-bytes, known.index.ensures.value.1, known.copy_from_slice.ensures.value)
+        (lent_is_splice known.args.start known.end.result known.args.content.now known.args.bytes.old ended)
+
+pub write_number-loop-place-init {𝓁} : write_number-loop-place-init-goal {𝓁}
+write_number-loop-place-init known =
+    let none : known.end.result - known.end.result ≡ 0 = omega in
+    rw none
+        (omega only known.end.is, omega, sym (div-one known.args.number),
+         sym (splice-nil known.end.result known.args.bytes.old))
+
+pub write_number-loop-place-preserved {𝓁} : write_number-loop-place-preserved-goal {𝓁}
+write_number-loop-place-preserved known =
+    let place = known.place.result in
+    let count = known.end.result - known.loop-place.place in
+    let number = known.args.number in
+    let before = known.loop-place.invariant in
+    let last : known.loop-place.place ≡ place + 1 = omega only (known.place.is, known.loop-place-test.is) in
+    let within : known.loop-place.place + count ≤ length known.args.bytes.old =
+        omega only (before.1, known.end.is, known.requires.1) in
+    let more : known.end.result - place ≡ suc count = omega only (last, before.1) in
+    let left : known.left.result ≡ number / 2 ^ (8 * suc count) =
+        known.left.is ∙ ap (λ n. n / 256) before.2 ∙ next_byte_down number count in
+    let written : set known.loop-place.bytes place (known.loop-place.left % 256)
+          ≡ splice place (big_endian (suc count) number) known.args.bytes.old =
+        rw (before.3, before.2)
+            (set_next_byte place known.loop-place.place count number known.args.bytes.old last within) in
+    rw more
+        (omega only (last, known.loop-place-test.is), omega only (last, before.1), left, written)

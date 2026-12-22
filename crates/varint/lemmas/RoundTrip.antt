@@ -1,0 +1,88 @@
+-- What is written reads back as the same integer, whatever follows it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.varint.specs use encode, groups, size, varint, varint_after
+from Rattle.varint.specs.Lemmas.Size use encode_long, encode_short, size-bounds
+from RattleGenerated.Prelude use List, Option, Some, [], cond, false, inl, inr, ltb, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from native.Nat use div-add-mod', div-div-eq-div-mul, mod-eq-sub-div-mul, mod-eq_of_lt, pow-suc
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- One more group of seven bits in front.
+more_bits : (before unit value : ℕ)
+    → (before * 128 + value / unit % 128) * unit + value % unit ≡ before * (unit * 128) + value % (unit * 128)
+more_bits before unit value =
+    let whole : value / unit * unit + value % unit ≡ value = div-add-mod' value unit in
+    let digits : value / unit * unit ≡ (value / unit / 128 * 128 + value / unit % 128) * unit =
+        ap (λ n. n * unit) (sym (div-add-mod' (value / unit) 128)) in
+    let nested : value / (unit * 128) * (unit * 128) ≡ value / unit / 128 * (unit * 128) =
+        ap (λ n. n * (unit * 128)) (sym (div-div-eq-div-mul value unit 128)) in
+    let rest : value % (unit * 128) ≡ value - value / (unit * 128) * (unit * 128) =
+        mod-eq-sub-div-mul value (unit * 128) in
+    omega (whole, digits, nested, rest)
+
+reads_groups : (count more taken before value : ℕ) (rest : List ℕ)
+    → varint_after (count + more) taken before (groups count value ++ rest)
+      ≡ varint_after more (taken + count) (before * 128 ^ count + value % 128 ^ count) rest
+reads_groups zero more taken before value rest =
+    let same : zero + more ≡ more = omega in
+    let there : taken + zero ≡ taken = omega in
+    let number : before * 1 + value % 1 ≡ before = omega in
+    rw (same, there, number)
+reads_groups (suc count) more taken before value rest =
+    let byte : ℕ = value / 128 ^ count % 128 + 128 in
+    let more_left : suc count + more ≡ suc (count + more) = omega in
+    let not_last : ltb byte 128 ≡ false = grind in
+    let digit : byte - 128 ≡ value / 128 ^ count % 128 = omega in
+    let there : taken + 1 + count ≡ taken + suc count = omega in
+    let number : (before * 128 + (byte - 128)) * 128 ^ count + value % 128 ^ count
+          ≡ before * 128 ^ suc count + value % 128 ^ suc count =
+        rw (digit, pow-suc 128 count) (more_bits before (128 ^ count) value) in
+    rw (more_left, not_last)
+        (reads_groups count more (taken + 1) (before * 128 + (byte - 128)) value rest
+            ∙ ap (λ n. varint_after more n ((before * 128 + (byte - 128)) * 128 ^ count + value % 128 ^ count) rest) there
+            ∙ ap (λ n. varint_after more (taken + suc count) n rest) number)
+
+fits_groups : (value : ℕ) → value < 2 ^ 56 → value / 128 < 128 ^ (size value - 1)
+fits_groups value small = grind_qf
+
+reads_short : (value count : ℕ) (rest : List ℕ) → count < 8 → value / 128 < 128 ^ count
+    → varint (groups count (value / 128) ++ [ value % 128 ] ++ rest) ≡ Some (value, count + 1)
+reads_short value count rest few high =
+    let more : ℕ = 7 - count in
+    let eight : 8 ≡ count + suc more = omega few in
+    let is_last : ltb (value % 128) 128 ≡ true = grind in
+    let number : (0 * 128 ^ count + value / 128 % 128 ^ count) * 128 + value % 128 ≡ value =
+        omega (mod-eq_of_lt high) in
+    let place : 0 + count + 1 ≡ count + 1 = omega in
+    ap (varint_after 8 0 0) (append_assoc (groups count (value / 128)) [ value % 128 ] rest)
+        ∙ ap (λ n. varint_after n 0 0 (groups count (value / 128) ++ (value % 128 ∷ rest))) eight
+        ∙ reads_groups count (suc more) 0 0 (value / 128) (value % 128 ∷ rest)
+        ∙ rw (is_last, number, place) refl
+
+reads_long : (value : ℕ) (rest : List ℕ) → value / 256 < 128 ^ 8
+    → varint (groups 8 (value / 256) ++ [ value % 256 ] ++ rest) ≡ Some (value, 9)
+reads_long value rest high =
+    let number : (0 * 128 ^ 8 + value / 256 % 128 ^ 8) * 256 + value % 256 ≡ value = omega (mod-eq_of_lt high) in
+    ap (varint_after 8 0 0) (append_assoc (groups 8 (value / 256)) [ value % 256 ] rest)
+        ∙ reads_groups 8 0 0 0 (value / 256) (value % 256 ∷ rest)
+        ∙ ap (λ n. Some (n, 9)) number
+
+pub read-encode : (value : ℕ) (rest : List ℕ) → value < 2 ^ 64
+    → varint (encode value ++ rest) ≡ Some (value, size value)
+read-encode value rest fits =
+    let bounds = size-bounds value in
+    let either : (value < 2 ^ 56) ⊎ (2 ^ 56 ≤ value) = omega in
+    elim either [
+      | inl small ↦
+        let eight : size value ≤ 8 = grind_qf in
+        let few : size value - 1 < 8 = omega (bounds, eight) in
+        let long : size value - 1 + 1 ≡ size value = omega bounds in
+        ap (λ it. varint (it ++ rest)) (encode_short value small)
+            ∙ reads_short value (size value - 1) rest few (fits_groups value small)
+            ∙ ap (λ n. Some (value, n)) long
+      | inr large ↦
+        let long = encode_long value large in
+        ap (λ it. varint (it ++ rest)) long.0 ∙ reads_long value rest (omega fits)
+            ∙ ap (λ n. Some (value, n)) (sym long.1)
+    ]

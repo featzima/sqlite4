@@ -1,0 +1,46 @@
+//! SQLite's rows as bytes. The format is in specs/Lib.antt.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod reading;
+mod writing;
+
+pub use reading::read;
+pub use writing::{size, write};
+
+/// One column of a row. Text and blobs are borrowed, and text may be any bytes.
+#[derive(Clone, Copy)]
+pub enum Value<'a> {
+    Null,
+    Integer(i64),
+    /// The bits of a double. One that isn't a number is stored as NULL, as in SQLite.
+    Real(u64),
+    Text(&'a [u8]),
+    Blob(&'a [u8]),
+}
+
+/// How many bytes a column of this type takes.
+#[inline]
+fn content_size(kind: u64) -> u64
+    ensures { result ≡ specs.content_size kind }
+{
+    if kind >= 12 {
+        (kind - 12) / 2
+    } else if kind <= 4 {
+        kind
+    } else if kind == 5 {
+        6
+    } else if kind <= 7 {
+        8
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn is_nan(bits: u64) -> bool
+    ensures { result ≡ specs.is_nan bits }
+{
+    bits % (1 << 63) > 2047 << 52
+}
