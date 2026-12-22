@@ -1,0 +1,126 @@
+-- One more call of a file, and what a read adds to a buffer.
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Clone use AreClones, Equal, all_equal, or_itself
+from Rattle.std.specs.Lemmas.Fs use may_again
+from Rattle.std.specs.System.Fs.Clauses use AreAll, Ghost, Made, MayGoOn, OpenFile, after
+from Rattle.std.specs.System.Fs.Status use Status
+from Rattle.std.specs.System.Io use decode
+from Rattle.vfs.specs use Agrees, Fits, IsReading, bytes_at
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Prelude use
+    Err, List, Ok, [], drop, inl, inr, length, min, pos, refl, take, ℕ, ℤ, ◌++◌, ◌∷◌, ◌≡◌
+from RattleIntegers.Integer use negsuc
+from native.List use
+    drop-drop, length-drop, length-replicate, length-take, replicate, take-add, take-append, take-append_of_le,
+    take-replicate, take-take, take_of_length-le
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub all_before : (Is : Exchange → Type 0) (calls : List Exchange) (call : Exchange)
+    → AreAll Is (calls ++ [ call ]) → AreAll Is calls × Is call
+all_before Is [] call all = (tt, all.0)
+all_before Is (first ∷ rest) call all =
+    let others = all_before Is rest call all.1 in
+    ((all.0, others.0), others.1)
+
+-- A content that fits a file after a call also fitted it before, and the call agrees with it.
+pub one_more : (old new : OpenFile) (call : Exchange) (content : List ℕ)
+    → Made old call new → Fits new content → Fits old content × Agrees old.descriptor content call
+one_more old new call content made fits =
+    all_before (Agrees old.descriptor content) old.session.calls call
+      (subst (λ (it : OpenFile). Fits it content) (sym made.is) fits)
+
+pub may_after {κ} : (ghost : Ghost {κ}) (old new : OpenFile) (call : Exchange)
+    → Made old call new
+    → IsReading old.descriptor call
+    → MayGoOn ghost old.session (IsReading old.descriptor)
+    → MayGoOn ghost new.session (IsReading new.descriptor)
+may_after ghost old new call made is may =
+    subst (λ (it : OpenFile). MayGoOn ghost it.session (IsReading it.descriptor)) made.is
+      (may_again ghost old.session (IsReading old.descriptor) may call is)
+
+pub same_or_equal : (xs ys : List ℕ) → AreClones (or_itself Equal) xs ys → ys ≡ xs
+same_or_equal = all_equal {R = or_itself Equal} (λ _ _ it. elim it [ inl same ↦ same | inr same ↦ same ])
+
+pub length-first : (count : ℕ) (bytes : List ℕ) → count ≤ length bytes → length (take count bytes) ≡ count
+length-first count bytes fits = omega (length-take count bytes, fits)
+
+pub take-first : (count : ℕ) (first rest : List ℕ) → length first ≡ count → take count (first ++ rest) ≡ first
+take-first count first rest is =
+    take-append_of_le count first rest (omega is) ∙ take_of_length-le first {i = count} (omega is)
+
+-- A buffer holds the first `done` bytes of a content from an offset on.
+mod _ (content : List ℕ) (offset done : ℕ) (before : List ℕ)
+    (holds : take done before ≡ take done (drop offset content))
+    (within : done ≤ length content - offset) where
+  pub length-done : length (take done before) ≡ done
+  length-done = ap length holds
+      ∙ length-first done (drop offset content) (omega (within, length-drop offset content))
+
+  pub read_on : (count : ℕ) (new got : List ℕ)
+      → count ≤ length content - (offset + done)
+      → take count got ≡ take count (drop (offset + done) content)
+      → take (length got) new ≡ got
+      → (done + count ≤ length content - offset)
+        × (take (done + count) (take done before ++ new) ≡ take (done + count) (drop offset content))
+  read_on count new got fits same filled =
+      let enough : length (take count got) ≡ count =
+          ap length same
+          ∙ length-first count (drop (offset + done) content) (omega (fits, length-drop (offset + done) content)) in
+      let within_got : count ≤ length got = omega (enough, length-take count got) in
+      let least : min count (length got) ≡ count = omega within_got in
+      let read : take count new ≡ take count (drop (offset + done) content) =
+          ap (λ n. take n new) (sym least) ∙ sym (take-take count (length got) new) ∙ ap (take count) filled ∙ same in
+      let rest : done + count - length (take done before) ≡ count = omega length-done in
+      let ours : take (done + count) (take done before ++ new) ≡ take done before ++ take count new =
+          take-append (done + count) (take done before) new
+          ∙ ap (λ it. it ++ take (done + count - length (take done before)) new)
+              (take_of_length-le (take done before) {i = done + count} (omega length-done))
+          ∙ ap (λ n. take done before ++ take n new) rest in
+      let theirs : take (done + count) (drop offset content)
+              ≡ take done (drop offset content) ++ take count (drop (offset + done) content) =
+          take-add done count (drop offset content)
+          ∙ ap (λ it. take done (drop offset content) ++ take count it) (drop-drop done offset content) in
+      (omega (within, fits, within_got),
+        ours ∙ ap (λ it. it ++ take count new) holds
+        ∙ ap (λ it. take done (drop offset content) ++ it) read ∙ sym theirs)
+
+  -- Nothing more came, so the content ends here, and the rest of the buffer is filled with zeros.
+  pub read_ends : (size : ℕ) (new : List ℕ)
+      → length content ≤ offset + done
+      → done ≤ size
+      → take done (take done before ++ new) ++ replicate (size - done) 0 ≡ bytes_at offset size content
+  read_ends size new ends fits =
+      let whole : length (drop offset content) ≡ done = omega (length-drop offset content, ends, within) in
+      let first : take done (take done before ++ new) ≡ drop offset content =
+          take-first done (take done before) new length-done ∙ holds
+          ∙ take_of_length-le (drop offset content) {i = done} (omega whole) in
+      let zeros : take (size - length (drop offset content)) (replicate size 0) ≡ replicate (size - done) 0 =
+          take-replicate (size - length (drop offset content)) size 0
+          ∙ ap (λ n. replicate n 0) (omega whole) in
+      ap (λ it. it ++ replicate (size - done) 0) first
+      ∙ ap (λ it. drop offset content ++ it) (sym zeros)
+      ∙ ap (λ it. it ++ take (size - length (drop offset content)) (replicate size 0))
+          (sym (take_of_length-le (drop offset content) {i = size} (omega (whole, fits))))
+      ∙ sym (take-append size (drop offset content) (replicate size 0))
+
+  -- The buffer is full.
+  pub read_all : length before ≤ done → done ≤ length before → before ≡ bytes_at offset (length before) content
+  read_all full fits =
+      let is : done ≡ length before = omega in
+      sym (take_of_length-le before {i = done} full) ∙ holds
+      ∙ ap (λ n. take n (drop offset content)) is
+      ∙ sym (take-append_of_le (length before) (drop offset content) (replicate (length before) 0)
+          (omega (length-drop offset content, within, is)))
+
+-- ---- What a call's answer says
+
+pub counted : (answer : ℤ) (count : ℕ) → decode Ok Err answer ≡ Ok count → answer ≡ pos count
+counted (pos n) count same = grind_qf same
+counted (negsuc n) count same = absurd (grind_qf same)
+
+pub described : (value : Status) (answer : ℤ) (it : Status)
+    → decode (λ _. Ok value) Err answer ≡ Ok it → ((code : ℕ) × (answer ≡ pos code)) × (value ≡ it)
+described value (pos code) it same = ((code, refl), grind_qf same)
+described value (negsuc n) it same = absurd (grind_qf same)

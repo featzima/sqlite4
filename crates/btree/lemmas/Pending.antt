@@ -1,0 +1,32 @@
+-- What is left at a scan's places, seen from the last one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use Rows, before, damaged, page_rows, pending, row, tree, whole
+from Rattle.btree.types use Place
+from Rattle.page.types use Layout
+from RattleGenerated.Prelude use List, [], false, length, refl, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+pub before-whole : (rows : Rows) → before rows whole ≡ rows
+before-whole whole = refl
+before-whole damaged = refl
+before-whole (row rowid bytes rest) = ap (row rowid bytes) (before-whole rest)
+
+pub before-assoc : (a b c : Rows) → before (before a b) c ≡ before a (before b c)
+before-assoc whole b c = refl
+before-assoc damaged b c = refl
+before-assoc (row rowid bytes rest) b c = ap (row rowid bytes) (before-assoc rest b c)
+
+pub pending-last : (levels : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (places : List Place) (last : Place) (after : Rows)
+    → pending levels layout disk (places ++ [ last ]) after
+      ≡ before (page_rows (tree (levels - length places - 1) layout disk false) layout disk last.number last.next)
+          (pending levels layout disk places after)
+pending-last levels layout disk [] last after =
+    let same : levels - 1 ≡ levels - 0 - 1 = omega in
+    ap (λ n. before (page_rows (tree n layout disk false) layout disk last.number last.next) after) same
+pending-last levels layout disk (place ∷ rest) last after =
+    let deeper : levels - 1 - length rest - 1 ≡ levels - suc (length rest) - 1 = omega in
+    pending-last (levels - 1) layout disk rest last
+            (before (page_rows (tree (levels - 1) layout disk false) layout disk place.number place.next) after)
+        ∙ ap (λ n. before (page_rows (tree n layout disk false) layout disk last.number last.next)
+            (pending levels layout disk (place ∷ rest) after)) deeper

@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Values ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batch.crate.needs use
+    impl-Batch-add_row-loop-self-init-goal, impl-Batch-add_row-loop-self-preserved-goal,
+    impl-Batch-add_row-returns-else-read_to-goal, impl-Batch-add_row-returns-goal, impl-Values-a-for-Batch-add-returns-goal
+from Rattle.batch.specs use Has, all_bytes, all_numbers, bytes_of, numbers_of, row_with
+from Rattle.batch.specs.Lemmas.Values use has_cut, has_one_more
+from Rattle.batch.types use Batch
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Integer, Null, Value
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, length, refl, take, ℕ, ℤ, ◌%◌, ◌+◌, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌
+from RattleLanguage.Target use address_space
+from native.List use replicate, replicate-append-replicate
+from native.Nat use mod-eq_of_lt
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub impl-Values-a-for-Batch-add-returns {𝓁} : impl-Values-a-for-Batch-add-returns-goal {𝓁}
+impl-Values-a-for-Batch-add-returns known row has =
+    let value = known.args.value in
+    let old = known.args.self.old in
+    let now = known.match-value in
+    let matched : (now.self.numbers ≡ old.numbers) × (now.self.bytes ≡ old.bytes ++ bytes_of value)
+          × ([ now.value-field-0, now.value-field-1 ] ≡ numbers_of (length old.bytes) value) =
+        elim now.branch [
+          | inl way ↦ 
+            (ap (λ it. it.numbers) way.self-is,
+              ap (λ it. it.bytes) way.self-is ∙ rw way.in-Integer.is (sym (append-nil old.bytes)),
+              rw (way.value-field-0-is, way.head.ensures.value, way.value-field-1-is, way.in-Integer.is) refl)
+          | inr (inl way) ↦ 
+            (ap (λ it. it.numbers) way.self-is,
+              ap (λ it. it.bytes) way.self-is ∙ rw way.in-Real.is (sym (append-nil old.bytes)),
+              rw (way.value-field-0-is, way.head-in-Real.ensures.value, way.value-field-1-is,
+                  way.cast_signed.ensures.value, way.in-Real.is) refl)
+          | inr (inr (inl way)) ↦ 
+            (ap (λ it. it.numbers) way.self-is ∙ way.put.ensures.numbers,
+              ap (λ it. it.bytes) way.self-is ∙ way.put.ensures.bytes ∙ rw way.in-Text.is refl,
+              rw (way.value-field-0-is, way.head-in-Text.ensures.value, way.len.ensures.value, way.value-field-1-is,
+                  way.put.ensures.place, way.in-Text.is) refl)
+          | inr (inr (inr (inl way))) ↦ 
+            (ap (λ it. it.numbers) way.self-is ∙ way.put-in-Blob.ensures.numbers,
+              ap (λ it. it.bytes) way.self-is ∙ way.put-in-Blob.ensures.bytes ∙ rw way.in-Blob.is refl,
+              rw (way.value-field-0-is, way.head-in-Blob.ensures.value, way.len-in-Blob.ensures.value, way.value-field-1-is,
+                  way.put-in-Blob.ensures.place, way.in-Blob.is) refl)
+          | inr (inr (inr (inr way))) ↦ 
+            (ap (λ it. it.numbers) way.self-is,
+              ap (λ it. it.bytes) way.self-is ∙ rw way.in-Null.is (sym (append-nil old.bytes)),
+              rw (way.value-field-0-is, way.head-in-Null.ensures.value, way.value-field-1-is, way.in-Null.is) refl)
+        ] in
+    has_one_more old known.args.self.new row value has
+      (ap (λ it. it.numbers) known.end-self ∙ known.push-2.ensures.value
+         ∙ ap (λ it. it ++ [ now.value-field-1 ]) known.push.ensures.value
+         ∙ append_assoc now.self.numbers [ now.value-field-0 ] [ now.value-field-1 ]
+         ∙ ap (λ it. it ++ [ now.value-field-0, now.value-field-1 ]) matched.0
+         ∙ ap (λ it. old.numbers ++ it) matched.2)
+      (ap (λ it. it.bytes) known.end-self ∙ matched.1)
+
+pub impl-Batch-add_row-loop-self-init {𝓁} : impl-Batch-add_row-loop-self-init-goal {𝓁}
+unfolding replicate
+impl-Batch-add_row-loop-self-init known values has =
+    let none : known.in-Some.field-0 - known.in-Some.field-0 ≡ 0 = omega in
+    subst (Has known.borrow-read_to.new) (sym (ap (λ n. values ++ replicate n Null) none ∙ append-nil values)) has
+
+pub impl-Batch-add_row-loop-self-preserved {𝓁} : impl-Batch-add_row-loop-self-preserved-goal {𝓁}
+unfolding replicate
+impl-Batch-add_row-loop-self-preserved known values has =
+    let so_far = known.loop-self.for-counter - known.in-Some.field-0 in
+    let next : (known.loop-self.for-counter + 1) % address_space known.target - known.in-Some.field-0 ≡ so_far + 1 =
+        ap (λ n. n - known.in-Some.field-0)
+          (mod-eq_of_lt {n = known.loop-self.for-counter + 1} (omega only (known.loop-self-test.is, known.ranges.columns))) ∙ omega only (known.loop-self.is-between) in
+    subst (Has known.borrow-add-2.new)
+      (append_assoc values (replicate so_far Null) [ Null ]
+         ∙ ap (λ it. values ++ it) (replicate-append-replicate so_far 1 Null)
+         ∙ ap (λ n. values ++ replicate n Null) (sym next))
+      (known.add-2.ensures.value (values ++ replicate so_far Null) (known.loop-self.invariant values has))
+
+pub impl-Batch-add_row-returns-else-read_to {𝓁} : impl-Batch-add_row-returns-else-read_to-goal {𝓁}
+impl-Batch-add_row-returns-else-read_to known values has =
+    let (added, now, all) = known.read_to-count.ensures.value (values ++ [ Integer known.args.rowid ])
+            (known.add.ensures.value values has) in
+    let damaged : decode known.args.columns known.args.record.now ≡ None = rw known.in-None.is at all in
+    let cut = has_cut known.args.self.old known.borrow-read_to.new values (Integer known.args.rowid ∷ added) has
+            (subst (Has known.borrow-read_to.new) (append_assoc values [ Integer known.args.rowid ] added) now) in
+    let same : Has known.args.self.new values =
+        (ap (λ it. it.numbers) known.end-self ∙ known.truncate.ensures.keeps
+           ∙ ap (λ n. take n known.borrow-read_to.new.numbers) known.len.ensures.value ∙ cut.0,
+         ap (λ it. it.bytes) known.end-self ∙ known.truncate-else-read_to.ensures.keeps
+           ∙ ap (λ n. take n known.borrow-read_to.new.bytes) known.len-2.ensures.value ∙ cut.1) in
+    rw damaged (refl, same)
+
+pub impl-Batch-add_row-returns {𝓁} : impl-Batch-add_row-returns-goal {𝓁}
+impl-Batch-add_row-returns known values has =
+    let columns = known.args.columns in
+    let rowid = known.args.rowid in
+    let count = known.in-Some.field-0 in
+    let (added, now, all) = known.read_to-count.ensures.value (values ++ [ Integer rowid ])
+            (known.add.ensures.value values has) in
+    let whole : (decode columns known.args.record.now ≡ Some added) × (count ≡ length added) =
+        rw known.in-Some.is at all in
+    let left : known.loop-self.for-counter - count ≡ columns - length added =
+        grind only (known.loop-self.is-between, known.loop-self-test.is, whole.1) in
+    let nulls : List Value = replicate (columns - length added) Null in
+    let last : Value = Integer (signed 64 (length added)) in
+    let before : Has known.loop-self.self (((values ++ [ Integer rowid ]) ++ added) ++ nulls) =
+        rw (← left) (known.loop-self.invariant ((values ++ [ Integer rowid ]) ++ added) now) in
+    let stored : known.cast_signed.result ≡ signed 64 (length added) = known.cast_signed.ensures.value ∙ ap (signed 64) whole.1 in
+    let shown : Has known.args.self.new ((((values ++ [ Integer rowid ]) ++ added) ++ nulls) ++ [ last ]) =
+        rw (← stored) (known.add-3.ensures.value (((values ++ [ Integer rowid ]) ++ added) ++ nulls) before) in
+    let order : (((values ++ [ Integer rowid ]) ++ added) ++ nulls) ++ [ last ] ≡ values ++ (Integer rowid ∷ added ++ nulls ++ [ last ]) =
+        ap (λ it. (it ++ nulls) ++ [ last ]) (append_assoc values [ Integer rowid ] added)
+        ∙ ap (λ it. it ++ [ last ]) (append_assoc values (Integer rowid ∷ added) nulls)
+        ∙ append_assoc values (Integer rowid ∷ added ++ nulls) [ last ] in
+    rw whole.0 (refl, subst (Has known.args.self.new) order shown)

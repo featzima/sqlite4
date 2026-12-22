@@ -1,9 +1,11 @@
 /* The commands of tests/codec, done through the C interface. tests/codec/run.sh compares its answers with SQLite's.
+** tables.c, beside this file, has those of tests/tables.
 **
-** Other tests: `threads COUNT` starts four times as many threads, each of which lives for a few calls. In `late-calls
-** COUNT` they also call the library when they have nearly ended. `nulls` passes pointers that are NULL.
+** Other tests: `threads COUNT [DATABASE]` starts four times as many threads, each of which lives for a few calls. In
+** `late-calls COUNT` they also call the library when they have nearly ended. `nulls` passes pointers that are NULL.
 */
 #include "sqlite4.h"
+#include "tables.h"
 #include <math.h>
 #include <pthread.h>
 #include <sys/resource.h>
@@ -20,12 +22,6 @@ static void fail(const char *what){
 }
 
 #include "../codec/lines.h"
-
-/* A static Android program can't have Android's log, which only a panic writes to. */
-#ifdef WITHOUT_LOG
-int __android_log_write(int priority, const char *tag, const char *text){ return 0; }
-int __android_log_print(int priority, const char *tag, const char *format, ...){ return 0; }
-#endif
 
 /* ---- One line for each line */
 
@@ -242,13 +238,20 @@ static void time_write_rows(int times){
 
 /* ---- Pointers that are NULL */
 
-/* Without a number, only those that may be. Each number is a call with one that mustn't be, which ends the program. */
+/* Without a number, only those that may be. Each number is a call with one that mustn't be, which ends the program. The
+** file /dev/null is a database without tables, like any empty file. */
 static void nulls(int which){
+  static const u8 path[] = "/dev/null";
   sqlite4_row *volatile no_row = 0, *row = sqlite4_row_new();
   u8 *volatile no_bytes = 0;
   size_t *volatile no_size = 0;
   uint64_t *volatile no_value = 0, value;
+  uint32_t *volatile no_status = 0, status = 1;
+  sqlite4_database *volatile no_database = 0, *database = sqlite4_database_open(path, 9, &status);
+  sqlite4_rows *volatile no_rows = 0, *rows = 0;
   u8 bytes[9] = {0};
+  if( database==0 || status!=SQLITE4_OK ) fail("an empty database can't be opened");
+  rows = sqlite4_rows_new(database, 1, 2);
   switch( which ){
     case 1: sqlite4_varint_read(no_bytes, 1, &value); break;
     case 2: sqlite4_varint_read(bytes, 9, no_value); break;
@@ -259,6 +262,15 @@ static void nulls(int which){
     case 7: sqlite4_row_bytes(row, 0, no_size); break;
     case 8: sqlite4_row_add_text(row, no_bytes, 1); break;
     case 9: sqlite4_row_write(no_row, bytes, 9); break;
+    case 10: sqlite4_database_open(no_bytes, 9, &status); break;
+    case 11: sqlite4_database_open(path, 9, no_status); break;
+    case 12: sqlite4_database_number(no_database, 1); break;
+    case 13: sqlite4_rows_new(no_database, 1, 2); break;
+    case 14: sqlite4_rows_read(no_rows, database, 9); break;
+    case 15: sqlite4_rows_read(rows, no_database, 9); break;
+    case 16: sqlite4_rows_numbers(no_rows, &(size_t){0}); break;
+    case 17: sqlite4_rows_numbers(rows, no_size); break;
+    case 18: sqlite4_rows_bytes(rows, no_size); break;
   }
   if( sqlite4_varint_read(no_bytes, 0, &value)!=0 ) fail("an integer was read from nothing");
   if( sqlite4_varint_write(no_bytes, 0, 1)!=0 ) fail("an integer was written to nothing");
@@ -269,10 +281,19 @@ static void nulls(int which){
   if( sqlite4_row_write(row, bytes, 9)!=3 || memcmp(bytes, "\003\015\014", 3)!=0 ) fail("empty texts and blobs");
   sqlite4_row_free(row);
   sqlite4_row_free(no_row);
+  if( sqlite4_rows_read(rows, database, 9)!=SQLITE4_DONE ) fail("an empty database has rows");
+  sqlite4_database_free(database);
+  sqlite4_database_free(no_database);
+  sqlite4_rows_free(rows);
+  sqlite4_rows_free(no_rows);
+  if( sqlite4_database_open(no_bytes, 0, &status)!=0 || status!=SQLITE4_CANTOPEN ) fail("a file without a name");
+  if( sqlite4_database_open((const u8*)"/dev/null\0", 10, &status)!=0 || status!=SQLITE4_CANTOPEN ) fail("a zero in a path");
   printf("NULL is fine for no bytes\n");
 }
 
 /* ---- Threads that the library didn't start */
+
+static const char *database_for_threads;
 
 /* Writes and reads rows, and frees the row that the thread before it left. */
 static void *live_shortly(void *left){
@@ -295,6 +316,7 @@ static void *live_shortly(void *left){
     if( i>0 ) sqlite4_row_free(rows[i]);
   }
   sqlite4_row_free(read);
+  if( database_for_threads ) read_first_table(database_for_threads);
   return rows[0];
 }
 
@@ -331,31 +353,43 @@ static void *live_on(void *left){
   return 0;
 }
 
-/* How many bytes each thread may leave behind. The most memory that this program needs at one time differs by up to
-** about 1 MB between runs, so only many threads can tell a small leak from chance: 12000 rounds allow 2.6 MB. The
-** sanitizers keep notes about each thread, and freed memory for a while. */
-#define MOST_LEFT 64
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#undef MOST_LEFT
-#define MOST_LEFT (1<<20)
+/* How many bytes each thread may leave behind. The sanitizers keep notes about each thread, and freed memory for a while.
+** The emulator that runs 32-bit ARM keeps over 20 KiB of each thread, also of one that never calls the library. */
+#ifndef __has_feature
+#define __has_feature(name) 0
 #endif
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || defined(__arm__)
+#define MOST_LEFT (1<<20)
+#else
+#define MOST_LEFT 64
 #endif
 
+static int compare(const void *a, const void *b){ return (*(const long*)a>*(const long*)b)-(*(const long*)a<*(const long*)b); }
+
+/* The most memory that a program needs at one time also jumps by chance, by up to 4 MB if the computer is busy. A leak
+** shows in every part of a run. So after the first part, in which the program grows to its normal size, there are nine
+** more, and the middle one of them counts. */
+#define PARTS 9
 static void threads(int count, void *(*live)(void*)){
   void *left[AT_ONCE] = {0};
-  long after_some = 0, grown = 0, most = (long)(count-count/10)*AT_ONCE*MOST_LEFT/1024;
-  int i, k;
-  for(i=0; i<count; i++){
-    pthread_t all[AT_ONCE];
-    for(k=0; k<AT_ONCE; k++) if( pthread_create(&all[k], 0, live, left[k])!=0 ) fail("no thread");
-    for(k=0; k<AT_ONCE; k++) pthread_join(all[k], &left[(k+1)%AT_ONCE]);
-    if( i<=count/10 ) after_some = most_memory();  /* Until here the program grows to its normal size. */
-    grown = most_memory()-after_some;
-    if( grown>most ) break;
+  long grown[PARTS] = {0}, most = (long)(count/(PARTS+1))*AT_ONCE*MOST_LEFT/1024, first = 0;
+  int part, i, k, all = 0;
+  for(part=-1; part<PARTS; part++){
+    long before = most_memory();
+    for(i=0; i<count/(PARTS+1); i++){
+      pthread_t at_once[AT_ONCE];
+      for(k=0; k<AT_ONCE; k++) if( pthread_create(&at_once[k], 0, live, left[k])!=0 ) fail("no thread");
+      for(k=0; k<AT_ONCE; k++) pthread_join(at_once[k], &left[(k+1)%AT_ONCE]);
+      all += AT_ONCE;
+    }
+    if( part<0 ) first = most_memory();
+    else grown[part] = most_memory()-before;
+    if( first && most_memory()-first>8*PARTS*most ) break;  /* This would take all memory before long. */
   }
-  printf("%d threads, and all but the first %d took %ld KiB more memory\n", i*AT_ONCE, count/10*AT_ONCE, grown);
-  if( grown>most ) fail("the threads leave memory behind");
+  printf("%d threads took %ld KiB more memory", all, most_memory()-first);
+  if( part==PARTS ) qsort(grown, PARTS, sizeof *grown, compare);
+  printf(", and the middle one of %d equal parts %ld KiB\n", PARTS, grown[PARTS/2]);
+  if( part<PARTS || grown[PARTS/2]>most ) fail("the threads leave memory behind");
   for(k=0; k<AT_ONCE; k++) sqlite4_row_free(left[k]);
 }
 
@@ -376,6 +410,8 @@ static const struct Command { const char *name; void (*each)(void); void (*with)
 int main(int argc, char **argv){
   size_t i;
   out = stdout;
+  if( argc>1 && run_on_tables(argc, argv) ) return 0;
+  if( argc>3 ) database_for_threads = argv[3];
   for(i=0; i<sizeof commands/sizeof *commands; i++){
     const struct Command *command = &commands[i];
     if( argc<2 || strcmp(argv[1], command->name)!=0 ) continue;

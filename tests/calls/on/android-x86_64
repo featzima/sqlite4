@@ -1,3 +1,0 @@
-#!/bin/bash
-# Runs the library that is for x86-64 Android in the x86-64 Linux container, from a program without a dynamic linker.
-exec docker exec --interactive sqlite4 /host/build/library/android/x86_64/codec-static "$@"

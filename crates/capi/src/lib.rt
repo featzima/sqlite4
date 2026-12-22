@@ -1,18 +1,33 @@
 //! The functions that C, Swift and Kotlin call. sqlite4.h, beside this folder, describes them to their callers.
 //!
-//! No proof sees those callers, so none of these functions has a `requires`: they check each number themselves. What
-//! they can't check is in the types, such as that a `&[u8]` points to bytes that nobody changes meanwhile.
+//! No proof sees those callers, so none of these functions has a `requires` that they would have to keep: it checks each
+//! number itself. What it can't check is in the types, such as that a `&[u8]` points to bytes that nobody changes
+//! meanwhile.
 
 #![targets("x86_64-linux")]
 #![total]
 
-use rowcodec::Value;
+use batch::{Batch, Ending};
+use database::path::{self, Closed};
+use database::{Problem, Refused, Scan};
+use rowcodec::{Value, Values};
+use sql_parse::table::{self, Affinity, Column, Generated, Written};
+use std::fs::File;
 
+/// A database file that is open.
+pub type Database = database::Database<File>;
+
+ghost { from Rattle.batch.specs use Ends, Has, values_of };
+ghost { from Rattle.batch.types use Full };
 ghost { from Rattle.bytes.specs use splice };
 ghost { from Rattle.core.specs.Numbers.F64 use from_bits, to_bits };
+ghost { from Rattle.database.specs use left_in, rows_in };
+ghost { from Rattle.database.types use Row as TableRow };
 ghost { from Rattle.rowcodec.specs use decode, encode };
-ghost { from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text };
+ghost { from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value };
+ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn, OpenFile };
 ghost { from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint };
+ghost { from Rattle.vfs.specs use Fits, IsReading };
 
 // ---- Variable-length integers
 
@@ -197,4 +212,197 @@ pub fn row_write(row: &Row<'_>, bytes: &mut [u8]) -> usize
         return 0;
     }
     rowcodec::write(bytes, 0, &row.values)
+}
+
+// ---- Databases
+
+/// Opens a database to read it. If it can't, `status` says why, by the numbers that SQLite has for the same.
+///
+/// The `requires` is about what a program claims of its own files, which one in another language never does.
+#[partial]
+#[unconfined]
+pub fn database_open(path: &[u8], status: &mut u32) -> Option<Box<Database>>
+    requires { (file : OpenFile) → MayGoOn File-ghosts.allows file.session (IsReading file.descriptor) }
+{
+    let why = match path::open(path) {
+        Ok(database) => {
+            *status = 0;
+            return Some(Box::new(database));
+        }
+        Err(why) => why,
+    };
+    *status = match why {
+        Closed::CannotOpen => 14,
+        Closed::Refused(Refused::Failed) => 10,
+        Closed::Refused(Refused::Unfit(Problem::NotADatabase)) => 26,
+        Closed::Refused(Refused::Unfit(Problem::Damaged)) => 11,
+        Closed::HasLog => 8 + 256,
+        Closed::HasJournal => 8 + 3 * 256,
+    };
+    None
+}
+
+#[partial]
+#[never_panics]
+pub fn database_free(_database: Option<Box<Database>>) {}
+
+/// One of the numbers in the file's header, or -1 if there is none with this index or the file can't be read.
+#[partial]
+#[never_panics]
+pub fn database_number(database: &mut Database, which: u32) -> i64 {
+    if which >= 16 {
+        return -1;
+    }
+    match database.number(which) {
+        Some(number) => number as i64,
+        None => -1,
+    }
+}
+
+// ---- The rows of a table
+
+/// Goes through a table, and has some of its rows.
+#[derive(Drop)]
+pub struct Rows {
+    scan: Scan,
+    columns: usize,
+    batch: Batch,
+    /// How the last reading ended. Nothing follows any other end than a full batch.
+    last: Ending,
+}
+
+/// Starts to read the first `columns` of each row of the table with this root.
+#[partial]
+#[never_panics]
+pub fn rows_new(database: &Database, root: u32, columns: usize) -> Box<Rows>
+    ensures fresh { (result.columns ≡ columns) × (result.last ≡ Full) × Has result.batch [] }
+    ensures rows {
+        (content : List ℕ) → Fits database.now.pager.reader.file content → left_in content result.scan ≡ rows_in content root
+    }
+{
+    Box::new(Rows { scan: database.table(root), columns, batch: Batch::new(), last: Ending::Full })
+}
+
+pub fn rows_free(_rows: Option<Box<Rows>>) {}
+
+/// Replaces the rows by the next ones, until they take `enough` bytes, and says how that ended.
+#[partial]
+#[never_panics]
+pub fn rows_read(rows: &mut Rows, database: &mut Database, enough: usize) -> u32
+    ensures status { result ≡ specs.status rows.new.last }
+    ensures columns { rows.new.columns ≡ rows.old.columns }
+    ensures earlier {
+        (content : List ℕ) → Fits database.new.pager.reader.file content → Fits database.old.pager.reader.file content
+    }
+    ensures rows {
+        rows.old.last ≡ Full →
+          (added : List TableRow) × (values : List Value)
+          × (values_of rows.old.columns added ≡ Some values) × Has rows.new.batch values
+          × ((content : List ℕ) → Fits database.new.pager.reader.file content
+             → Ends rows.old.columns rows.new.last (left_in content rows.old.scan) added (left_in content rows.new.scan))
+    }
+    ensures ended { rows.old.last ≢ Full → (rows.new.last ≡ rows.old.last) × Has rows.new.batch [] }
+{
+    if let Ending::Full = rows.last {
+        rows.last = rows.batch.read(database, &mut rows.scan, rows.columns, enough);
+    } else {
+        rows.batch.clear();
+    }
+    match rows.last {
+        Ending::Full => 100,
+        Ending::End => 101,
+        Ending::Damaged => 11,
+        Ending::Failed => 10,
+    }
+}
+
+/// Two numbers for each value. specs/Lib.antt of the crate `batch` says what they mean.
+pub fn rows_numbers(rows: &Rows) -> &[i64]
+    ensures { result.now ≡ rows.now.batch.numbers }
+{
+    &rows.batch.numbers
+}
+
+/// The bytes of all texts and blobs.
+pub fn rows_bytes(rows: &Rows) -> &[u8]
+    ensures { result.now ≡ rows.now.batch.bytes }
+{
+    &rows.batch.bytes
+}
+
+// ---- The columns of a table
+
+/// What a CREATE TABLE says, as values in the form of a table's rows.
+#[derive(Drop)]
+pub struct Columns {
+    options: u32,
+    batch: Batch,
+}
+
+/// Reads the CREATE TABLE of a table, or gives None if the text is something else.
+pub fn columns_new(sql: &[u8]) -> Option<Box<Columns>> {
+    let table = table::read(sql)?;
+    let rowid = match table.rowid {
+        Some(place) => place,
+        None => table.columns.len(),
+    };
+    let mut batch = Batch::new();
+    let mut place = 0;
+    while place < table.columns.len() {
+        add_column(&mut batch, &table.columns[place], place == rowid);
+        place += 1;
+    }
+    let options = (if table.has_rowids { 0 } else { 1 }) + (if table.is_strict { 2 } else { 0 });
+    Some(Box::new(Columns { options, batch }))
+}
+
+/// Adds the six values that stand for a column.
+fn add_column(batch: &mut Batch, column: &Column, is_rowid: bool) {
+    batch.add(Value::Text(&column.name));
+    batch.add(Value::Text(&column.declared));
+    // SQLite's own letters for these
+    batch.add(Value::Integer(match column.affinity {
+        Affinity::Blob => 65,
+        Affinity::Text => 66,
+        Affinity::Numeric => 67,
+        Affinity::Integer => 68,
+        Affinity::Real => 69,
+    }));
+    let generated = match column.generated {
+        Generated::No => 0,
+        Generated::Virtual => 4,
+        Generated::Stored => 8,
+    };
+    let marks = (if column.is_required { 1 } else { 0 }) + (if is_rowid { 2 } else { 0 }) + (if column.is_key { 16 } else { 0 });
+    batch.add(Value::Integer(marks + generated));
+    batch.add(Value::Integer(match column.default.kind {
+        Written::Null => 0,
+        Written::Number => 1,
+        Written::Text => 2,
+        Written::Blob => 3,
+        Written::Other => 4,
+    }));
+    batch.add(Value::Text(&column.default.text));
+}
+
+pub fn columns_free(_columns: Option<Box<Columns>>) {}
+
+/// 1 if the table has no rowids, 2 if it is STRICT, 3 if both.
+pub fn columns_options(columns: &Columns) -> u32
+    ensures { result ≡ columns.now.options }
+{
+    columns.options
+}
+
+/// Two numbers for each value, as `rows_numbers` has them.
+pub fn columns_numbers(columns: &Columns) -> &[i64]
+    ensures { result.now ≡ columns.now.batch.numbers }
+{
+    &columns.batch.numbers
+}
+
+pub fn columns_bytes(columns: &Columns) -> &[u8]
+    ensures { result.now ≡ columns.now.batch.bytes }
+{
+    &columns.batch.bytes
 }

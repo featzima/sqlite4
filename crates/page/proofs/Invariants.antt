@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+from Rattle.page.crate.given use layout-has-given
+from Rattle.page.specs use has
+from RattleGenerated.Prelude use length, ◌≡◌
+
+abbrev pub layout-has {𝓁} : layout-has-given {𝓁, _}
+layout-has = record {
+  loop-byte = λ now.
+    (now.place + length now.byte-iterator ≡ now.args.start + length now.args.expected.now)
+    × (has now.args.bytes.now now.place now.byte-iterator ≡ has now.args.bytes.now now.args.start now.args.expected.now);
+}

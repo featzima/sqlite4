@@ -25,43 +25,52 @@ from Rattle.varint.specs use encode as encode_varint, size as varint_size, varin
 from Rattle.varint.specs.Lemmas.Bounds use read-bounds
 from Rattle.varint.specs.Lemmas.Size use length-encode
 from RattleGenerated.Prelude use Option, Some, [], drop, inl, inr, length, refl, take, ◌++◌, ◌∷◌, ◌≡◌
-from native.List use set
-from std.List use append-nil
-from std.Path use ap, sym, ◌∙◌
+from native.List use length-append, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil)
 
 -- ---- Reading
 
 pub reading-read_columns-index-header-requires {𝓁} : reading-read_columns-index-header-requires-goal {𝓁}
-reading-read_columns-index-header-requires known =
+reading-read_columns-index-header-requires generics known =
     (read-bounds known.loop-left.header.now known.in-Some.field-0.0 known.in-Some.field-0.1
         (sym known.read-kind.ensures.value ∙ known.in-Some.is)).1
 
 pub reading-read_columns-loop-left-preserved {𝓁} : reading-read_columns-loop-left-preserved-goal {𝓁}
-reading-read_columns-loop-left-preserved known =
-    let row = known.loop-left.row in
+reading-read_columns-loop-left-preserved generics known =
+    (omega only (known.loop-left.invariant.0, known.left.is, known.if-left-gt0.is), λ old has.
+    let (added, has_so_far, count, so_far) = known.loop-left.invariant.1 old has in
     let header = known.loop-left.header.now in
     let contents = known.loop-left.contents.now in
     let kind = known.in-Some.field-0.0 in
     let used = known.in-Some.field-0.1 in
     let left = known.left.result in
     let size = content_size kind in
+    let last = value kind (take size contents) in
     let is_size : known.content_size-size.result ≡ size = known.content_size-size.ensures.value in
     let reads : varint header ≡ Some (kind, used) = sym known.read-kind.ensures.value ∙ known.in-Some.is in
     let fits : size ≤ length contents = omega only (known.if-size-len.is, known.len.ensures.value, is_size) in
     let one_less : known.loop-left.left ≡ suc left = omega only (known.left.is, known.if-left-gt0.is) in
-    let next : known.value.result ≡ value kind (take size contents) =
+    let next : known.value.result ≡ last =
         known.value.ensures.value
             ∙ ap (value kind) (known.split_at-content.ensures.front ∙ ap (λ n. take n contents) is_size) in
     let after : known.split_at-content.result.1.now ≡ drop size contents =
         known.split_at-content.ensures.rest ∙ ap (λ n. drop n contents) is_size in
     let header_after : known.index-header.result.now ≡ drop used header = known.index-header.ensures.value in
-    known.loop-left.invariant
-        ∙ ap (λ n. behind row (columns n header contents)) one_less
-        ∙ ap (behind row) (one_column left kind used header contents reads fits)
-        ∙ sym (behind_one_more row (value kind (take size contents)) (columns left (drop used header) (drop size contents)))
-        ∙ rw (known.push.ensures.value, next, after, header_after) refl
+    let has_next : generics.V-Values.has known.borrow-add.new (old ++ (added ++ [ last ])) =
+        subst (generics.V-Values.has known.borrow-add.new)
+            (ap (λ it. (old ++ added) ++ [ it ]) next ∙ append_assoc old added [ last ])
+            (known.add.ensures.value (old ++ added) has_so_far) in
+    let one_more : length (added ++ [ last ]) + left ≡ known.args.wanted =
+        omega only (length-append added [ last ], count, one_less) in
+    (added ++ [ last ], has_next, one_more,
+      so_far
+          ∙ ap (λ n. behind added (columns n header contents)) one_less
+          ∙ ap (behind added) (one_column left kind used header contents reads fits)
+          ∙ sym (behind_one_more added last (columns left (drop used header) (drop size contents)))
+          ∙ rw (after, header_after) refl))
 
 pub reading-integer-returns {𝓁} : reading-integer-returns-goal {𝓁}
 reading-integer-returns known =

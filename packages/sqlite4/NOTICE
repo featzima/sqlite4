@@ -1,0 +1,4 @@
+sqlite4
+
+native/sqlite4.c and the libraries made from it include translated code from the standard library of Rattle
+(https://github.com/anthropics/rattle), Copyright 2026 Anthropic PBC, under the Apache License 2.0.

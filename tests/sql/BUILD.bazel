@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Splits texts into tokens. sqlite.c does the same with SQLite's own code.
+rattle_binary(
+    name = "sql",
+    deps = [
+        "//crates/sql_parse",
+        "@rattle//library/std",
+    ],
+)

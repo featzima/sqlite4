@@ -1,0 +1,123 @@
+//! A database file and the rows of its tables.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+pub mod path;
+
+pub use btree::{Scan, Step};
+pub use page::{Layout, Problem};
+pub use pager::Refused;
+
+use btree::Pages;
+use page::read_32;
+use pager::Pager;
+use std::fs::logged::Logged;
+use vfs::Reader;
+
+ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn };
+ghost { from Rattle.vfs.specs use Fits, IsReading };
+
+#[derive(Drop)]
+#[keyed_by(Logged)]
+pub struct Database<F: Logged> {
+    pager: Pager<F>,
+    ghost is: {
+        (content : List ℕ) → Fits (F-Logged.file pager.reader.file) content → specs.layout_of content ≡ Ok pager.layout
+    },
+}
+
+/// A row of a table that is read into memory.
+#[derive(Drop)]
+pub struct Row {
+    pub rowid: i64,
+    /// Its record
+    pub bytes: Vec<u8>,
+}
+
+impl<F: Logged> Database<F> {
+    /// Takes a file that may be read at any place.
+    pub fn open(file: F) -> Result<Database<F>, Refused>
+    where
+        F: Drop,
+        requires { MayGoOn F-Logged.allows (F-Logged.file file).session (IsReading (F-Logged.file file).descriptor) }
+    {
+        let mut reader = Reader::new(file);
+        let layout = pager::layout(&mut reader)?;
+        Ok(Database { pager: Pager::new(reader, layout) })
+    }
+
+    #[total]
+    pub fn layout(&self) -> Layout
+        ensures { result ≡ self.now.pager.layout }
+    {
+        self.pager.layout()
+    }
+
+    /// One of the numbers in the file's header, from the number of free pages on. An empty file has zeros there. None if
+    /// the file can't be read.
+    pub fn number(&mut self, which: u32) -> Option<u32>
+        requires { which < 16 }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures value {
+            (content : List ℕ) (number : ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content → result ≡ Some number
+            → number ≡ specs.header_number (specs.disk self.old.pager.layout.page_size content) which
+        }
+    {
+        let header = self.pager.page(1)?;
+        Some(read_32(header, 36 + 4 * which as usize))
+    }
+
+    /// Starts to read the table whose root is this page.
+    #[total]
+    pub fn table(&self, root: u32) -> Scan
+        ensures own { result.layout ≡ self.now.pager.layout }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.now.pager.reader.file) content
+            → specs.left_in content result ≡ specs.rows_in content root
+        }
+    {
+        Scan::new(self.pager.layout(), root)
+    }
+
+    /// Gives the next row, and puts its record in place of what the buffer had. A scan of another database fails if that
+    /// has other pages.
+    #[inline]
+    pub fn next(&mut self, scan: &mut Scan, buffer: &mut Vec<u8>) -> Step
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { scan.new.layout ≡ scan.old.layout }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → specs.Gives (specs.left_in content scan.old) result buffer.new (specs.left_in content scan.new)
+        }
+    {
+        if scan.page_size() != self.pager.layout().page_size {
+            return Step::Failed;
+        }
+        scan.next(&mut self.pager, buffer)
+    }
+
+    /// Reads a whole table, and says how it ended.
+    pub fn read(&mut self, root: u32, rows: &mut Vec<Row>) -> Step
+        ensures {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → specs.HasRead (specs.rows_in content root) rows.old rows.new result
+        }
+    {
+        let mut scan = self.table(root);
+        loop {
+            let mut bytes = Vec::new();
+            match self.next(&mut scan, &mut bytes) {
+                Step::Row(rowid) => rows.push(Row { rowid, bytes }),
+                end => return end,
+            }
+        }
+    }
+}

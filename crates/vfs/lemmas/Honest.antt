@@ -1,0 +1,54 @@
+-- If the system tells the truth about a file, then its answers fit what is in it. So a claim about every content that
+-- fits is one about the real content.
+
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.std.specs.System.Fs.Status use status_of
+from Rattle.vfs.specs use Agrees
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Prelude use List, [], drop, length, min, pos, refl, take, ℕ, ◌≡◌, ◌∷◌
+from native.List use take-take
+from std.Path use ap, sym, ◌∙◌
+
+pub min-same : (n : ℕ) → min n n ≡ n
+min-same n = omega
+
+pub take-take-same : (count : ℕ) (bytes : List ℕ) → take count (take count bytes) ≡ take count bytes
+take-take-same count bytes = take-take count count bytes ∙ ap (λ n. take n bytes) (min-same count)
+
+-- It gave `count` bytes of the `size` that were wanted, or fewer only if the file ends there.
+abbrev pub a_read : (descriptor size offset count : ℕ) (content : List ℕ) → Exchange
+a_read descriptor size offset count content = record {
+  request = record { name = "pread64"; arguments = [ descriptor, size, offset ]; sent = [] };
+  result = pos count;
+  received = [ take count (drop offset content) ];
+}
+
+pub read_agrees : (descriptor size offset count : ℕ) (content : List ℕ)
+    → count ≤ length content - offset
+    → (0 < size → count ≡ 0 → length content ≤ offset)
+    → Agrees descriptor content (a_read descriptor size offset count content)
+read_agrees descriptor size offset count content within only_at_end = record {
+  size = λ code is _. absurd (cc (is));
+  bytes = λ size' offset' count' is gives.
+    let same : (size' ≡ size) × (offset' ≡ offset) = (cc (is.0), cc (is.0)) in
+    let counts : count' ≡ count = cc (gives) in
+    (omega only (within, same.1, counts),
+     rw (counts, same.1) (take-take-same count (drop offset content)),
+     λ some none. rw same.1 (only_at_end (omega only (some, same.0)) (omega only (none, counts))));
+}
+
+-- It gave these bytes, which say how long the file is.
+abbrev pub a_status : (descriptor : ℕ) (bytes : List ℕ) → Exchange
+a_status descriptor bytes = record {
+  request = record { name = "fstat"; arguments = [ descriptor ]; sent = [] };
+  result = pos 0;
+  received = [ bytes ];
+}
+
+pub status_agrees : (descriptor : ℕ) (bytes content : List ℕ)
+    → (status_of bytes).size ≡ length content → Agrees descriptor content (a_status descriptor bytes)
+status_agrees descriptor bytes content size = record {
+  size = λ code is _. size;
+  bytes = λ size' offset' count' is gives. absurd (cc (is.0));
+}

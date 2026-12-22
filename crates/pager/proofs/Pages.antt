@@ -1,0 +1,168 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Pages ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.page.specs use layout
+from Rattle.pager.crate.needs use
+    impl-Pager-F-load-invariant_of-self-2-goal, impl-Pager-F-load-invariant_of-self-goal,
+    impl-Pager-F-load-returns-clause-there-goal, impl-Pager-F-new-loop-slots-preserved-goal,
+    impl-Pages-for-Pager-F-page-returns-goal, layout-returns-clause-layout-goal
+from Rattle.pager.specs use IsAt, IsKept, Opens, disk, layout_of
+from Rattle.pager.specs.Lemmas.Kept use at_set, clears, kept_at, kept_later, kept_push, kept_set, resized, same_slot, some_same
+from Rattle.pager.types use Slot
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.vfs.specs use Fits, bytes_at
+from RattleGenerated.Prelude use List, Some, [], inl, inr, length, refl, ℕ, ◌^◌, ◌≡◌, ◌∷◌
+from native.List use get_elem?, length-append, length-replicate, length-set, set
+from std.Path use ap, sym, ◌∙◌
+
+pub layout-returns-clause-layout {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → layout-returns-clause-layout-goal {𝓁}
+layout-returns-clause-layout generics known content fits =
+    let before = known.fill.ensures.earlier content fits in
+    let size = known.size-size.ensures.size content known.in-Some.field-0 before known.in-Some.is in
+    let header : known.borrow-fill.new ≡ bytes_at 0 100 content =
+        known.fill.ensures.bytes content fits known.if-not-fill.is
+        ∙ ap (λ n. bytes_at 0 n content) (length-replicate {A = ℕ} 100 0) in
+    let is : layout_of content ≡ known.layout.result =
+        ap (λ it. layout it (length content)) (sym header) ∙ ap (layout known.borrow-fill.new) (sym size)
+        ∙ sym known.layout.ensures.value in
+    elim known.match-layout.branch [
+      | inl way ↦ rw way.value-is (is ∙ way.in-Ok.is)
+      | inr way ↦ rw way.value-is (is ∙ way.in-Err.is)
+    ]
+
+pub impl-Pager-F-load-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Pager-F-load-invariant_of-self-goal {𝓁}
+impl-Pager-F-load-invariant_of-self generics known =
+    let old = known.args.self.old in
+    let size = old.layout.page_size in
+    let empty : Slot = record { number = 0; bytes = [] } in
+    let now : known.borrow-deref_mut.new ≡ set old.slots known.slot.result empty =
+        grind_qf only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+          known.replace-bytes.ensures.unnamed-2, known.new.ensures.value) in
+    record {
+      large = known.ranges.self-invariant.large;
+      all = ap length now ∙ length-set old.slots known.slot.result empty ∙ known.ranges.self-invariant.all;
+      kept = rw now
+          (kept_later (generics.F-Logged.file old.reader.file) (generics.F-Logged.file known.borrow-fill.new.file) size
+            (set old.slots known.slot.result empty) known.fill.ensures.earlier
+            (clears (generics.F-Logged.file old.reader.file) size old.slots known.slot.result
+              known.ranges.self-invariant.kept));
+    }
+
+pub impl-Pager-F-new-loop-slots-preserved {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Pager-F-new-loop-slots-preserved-goal {𝓁}
+impl-Pager-F-new-loop-slots-preserved generics known =
+    let (count, _, kept) = known.loop-slots.invariant in
+    let slots = known.loop-slots.slots in
+    let empty : Slot = record { number = 0; bytes = known.new.result } in
+    let next : (known.loop-slots.for-counter + 1) % (2 ^ 64) ≡ known.loop-slots.for-counter + 1 =
+        grind only known.loop-slots-test.is in
+    let space = known.wide_words.address_space in
+    (ap length known.push.ensures.value ∙ length-append slots [ empty ] ∙ ap (λ n. n + 1) count
+        ∙ sym (rw space next),
+      rw (space, next) (omega known.loop-slots-test.is),
+      rw known.push.ensures.value
+        (kept_push (generics.F-Logged.file known.args.reader.file) known.args.layout.page_size slots empty kept
+          (λ any. absurd (omega any))))
+
+pub impl-Pager-F-load-invariant_of-self-2 {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Pager-F-load-invariant_of-self-2-goal {𝓁}
+impl-Pager-F-load-invariant_of-self-2 generics known =
+    let old = known.args.self.old in
+    let index = known.slot.result in
+    let size = old.layout.page_size in
+    let old_file = generics.F-Logged.file old.reader.file in
+    let new_file = generics.F-Logged.file known.borrow-fill.new.file in
+    let empty : Slot = record { number = 0; bytes = [] } in
+    let full : Slot = record { number = known.args.number; bytes = known.borrow-deref_mut-2.new } in
+    let first : known.borrow-deref_mut.new ≡ set old.slots index empty =
+        grind_qf only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value,
+          known.replace-bytes.ensures.unnamed-2, known.new.ensures.value) in
+    let second : known.borrow-deref_mut-3.new ≡ set known.borrow-deref_mut.new index full =
+        grind_qf only (known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after, known.end-value-2) in
+    let slots = known.borrow-deref_mut.new in
+    let whole : length known.borrow-resize.new ≡ size =
+        resized size known.replace-bytes.result.bytes known.borrow-resize.new known.resize.ensures.value in
+    let given : length known.deref_mut-2.result.old ≡ size =
+        grind_qf only (known.deref_mut-2.ensures.before, whole) in
+    let read : known.borrow-deref_mut-2.new ≡ known.deref_mut-2.result.new =
+        grind_qf only known.deref_mut-2.ensures.after in
+    let kept : IsKept new_file size full = λ _.
+        (ap length read ∙ known.deref_mut-2.range-last_length ∙ given,
+          λ content fits. read ∙ known.fill.ensures.bytes content fits known.if-not-fill.is
+            ∙ ap (λ n. bytes_at ((known.args.number - 1) * size) n content) given) in
+    record {
+      large = known.ranges.self-invariant.large;
+      all = ap length second ∙ length-set slots index full ∙ ap length first ∙ length-set old.slots index empty
+          ∙ known.ranges.self-invariant.all;
+      kept = rw (second, first)
+          (kept_set new_file size (set old.slots index empty) index full
+            (kept_later old_file new_file size (set old.slots index empty) known.fill.ensures.earlier
+              (clears old_file size old.slots index known.ranges.self-invariant.kept))
+            kept);
+    }
+
+pub impl-Pager-F-load-returns-clause-there {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Pager-F-load-returns-clause-there-goal {𝓁}
+impl-Pager-F-load-returns-clause-there generics known _ =
+    let index = known.slot.result in
+    let full : Slot = record { number = known.args.number; bytes = known.borrow-deref_mut-2.new } in
+    let slots = known.deref_mut-3.result.old in
+    let now : known.args.self.new.slots ≡ set slots index full =
+        grind_qf only (known.end-self, known.deref_mut-3.ensures.after, known.end-value-2) in
+    (full, rw (now, ← known.slot.is) (at_set slots index full known.element-value-2.value known.element-value-2.is), refl)
+
+pub impl-Pages-for-Pager-F-page-returns {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Pages-for-Pager-F-page-returns-goal {𝓁}
+impl-Pages-for-Pager-F-page-returns generics known =
+    let old = known.args.self.old in
+    let now = known.not-then-number-number.self in
+    let index = known.slot.result in
+    let slot = known.element-value-2.value in
+    let same : now.layout ≡ old.layout =
+        elim known.not-then-number-number.branch [
+          | inl way ↦ ap (λ it. it.layout) way.self-is
+          | inr way ↦ ap (λ it. it.layout) way.self-is ∙ way.load.ensures.layout
+        ] in
+    let earlier : (content : List ℕ) → Fits (generics.F-Logged.file now.reader.file) content
+            → Fits (generics.F-Logged.file old.reader.file) content = λ content fits.
+        elim known.not-then-number-number.branch [
+          | inl way ↦ rw way.self-is at fits
+          | inr way ↦ way.load.ensures.earlier content (rw way.self-is at fits)
+        ] in
+    let found : get_elem? now.slots index ≡ Some slot =
+        grind_qf only (known.deref-2.ensures.value, known.element-value-2.is) in
+    let number : slot.number ≡ known.args.number =
+        elim known.not-then-number-number.branch [
+          | inl way ↦
+            let before : get_elem? old.slots index ≡ Some known.element-value.value =
+                grind_qf only (known.deref.ensures.value, known.element-value.is) in
+            let one : slot ≡ known.element-value.value =
+                same_slot slot known.element-value.value
+                  (sym found ∙ ap (λ it. get_elem? it.slots index) way.self-is ∙ before) in
+            ap (λ it. it.number) one ∙ way.if-number-number.is
+          | inr way ↦
+            let (there, is, numbered) : IsAt way.borrow-load.new.slots (known.args.number % 512) known.args.number =
+                way.load.ensures.there way.if-not-load.is in
+            let one : slot ≡ there =
+                same_slot slot there
+                  (sym found ∙ ap (λ it. get_elem? it.slots index) way.self-is
+                  ∙ ap (get_elem? way.borrow-load.new.slots) known.slot.is ∙ is) in
+            ap (λ it. it.number) one ∙ numbered
+        ] in
+    let (whole, bytes) = kept_at (generics.F-Logged.file now.reader.file) now.layout.page_size now.slots index slot
+          known.ranges-not-then-number-number.self-invariant.kept found (rw number known.requires) in
+    let given : known.deref-3.result.now ≡ slot.bytes = grind_qf only known.deref-3.ensures.value in
+    record {
+      size = ap (λ it. it.layout.page_size) known.end-self ∙ ap (λ it. it.page_size) same;
+      whole = λ it is. ap (λ x. length x.now) (sym (some_same _ _ is)) ∙ ap length given ∙ whole ∙ ap (λ it. it.page_size) same;
+      earlier = λ world (fits, is).
+          (earlier world.content (rw known.end-self at fits), is ∙ ap (λ it. it.layout) known.end-self ∙ same);
+      bytes = λ world it (fits, is) gives.
+          ap (λ x. x.now) (sym (some_same _ _ gives)) ∙ given ∙ bytes world.content (rw known.end-self at fits)
+          ∙ ap (disk now.layout.page_size world.content) number
+          ∙ ap (λ it. disk it.page_size world.content known.args.number)
+              (sym (is ∙ ap (λ it. it.layout) known.end-self));
+    }

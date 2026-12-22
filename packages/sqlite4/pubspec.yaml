@@ -1,0 +1,27 @@
+name: sqlite4
+description: >-
+  Reads SQLite databases with a new implementation of SQLite's storage that is formally proven to be right, for Android and
+  iOS. An early preview without SQL.
+version: 0.1.0-dev.1
+topics:
+  - database
+  - ffi
+  - sqlite
+
+environment:
+  sdk: ^3.14.0
+
+platforms:
+  android:
+  ios:
+  linux:
+  macos:
+
+dependencies:
+  code_assets: ^2.2.0
+  hooks: ^2.2.0
+  native_toolchain_c: ^0.19.6
+
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.34.0

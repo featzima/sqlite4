@@ -1,0 +1,92 @@
+//! A database that is opened by its path.
+
+use crate::{Database, Refused};
+use std::fs::File;
+use vfs::path::{self, Start};
+
+ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn, OpenFile };
+ghost { from Rattle.vfs.specs use IsReading };
+
+/// Linux follows this many symbolic links in one path, and other systems fewer.
+const LINKS: u32 = 40;
+
+/// A write-ahead log starts with this many bytes about itself.
+const LOG_HEADER: usize = 32;
+
+/// Why a path gives no database.
+#[derive(Clone, Copy)]
+pub enum Closed {
+    /// The system doesn't open the file, or one that has to be read with it.
+    CannotOpen,
+    Refused(Refused),
+    /// A program stopped while it wrote. The journal beside the file still has to undo that.
+    HasJournal,
+    /// The newest pages may be in the write-ahead log beside the file.
+    HasLog,
+}
+
+/// Opens a database to read it, unless some of its pages may be in another file. Nobody may write to it meanwhile.
+#[partial]
+#[unconfined]
+pub fn open(path: &[u8]) -> Result<Database<File>, Closed>
+    requires { (file : OpenFile) → MayGoOn File-ghosts.allows file.session (IsReading file.descriptor) }
+{
+    let Ok(file) = path::open(path) else {
+        return Err(Closed::CannotOpen);
+    };
+    let opened = Database::open(file);
+    // SQLite ignores what is beside an empty file.
+    if !matches!(&opened, Ok(database) if database.layout().count == 0) {
+        check_beside(path)?;
+    }
+    match opened {
+        Ok(database) => Ok(database),
+        Err(refused) => Err(Closed::Refused(refused)),
+    }
+}
+
+/// SQLite looks for other files beside the database itself, and some builds of it do so beside a link to it.
+#[partial]
+#[unconfined]
+fn check_beside(path: &[u8]) -> Result<(), Closed> {
+    check_one(path)?;
+    let mut link = path::target(path);
+    for _ in 0..LINKS {
+        match link {
+            Ok(None) => return Ok(()),
+            Ok(Some(path)) => {
+                check_one(&path)?;
+                link = path::target(&path);
+            }
+            Err(_) => return Err(Closed::CannotOpen),
+        }
+    }
+    Err(Closed::CannotOpen)
+}
+
+#[partial]
+#[unconfined]
+fn check_one(path: &[u8]) -> Result<(), Closed> {
+    // SQLite keeps zeros at the start of a journal that isn't needed, or not yet.
+    if start_of(path, b"-journal")?.first != 0 {
+        return Err(Closed::HasJournal);
+    }
+    if start_of(path, b"-wal")?.size > LOG_HEADER {
+        return Err(Closed::HasLog);
+    }
+    Ok(())
+}
+
+/// How the file with this ending starts. One that isn't there is like an empty one.
+#[partial]
+#[unconfined]
+fn start_of(path: &[u8], ending: &[u8]) -> Result<Start, Closed> {
+    let mut name = Vec::with_capacity(path.len() + ending.len());
+    name.extend_from_slice(path);
+    name.extend_from_slice(ending);
+    match path::start(&name) {
+        Ok(Some(start)) => Ok(start),
+        Ok(None) => Ok(Start { size: 0, first: 0 }),
+        Err(_) => Err(Closed::CannotOpen),
+    }
+}

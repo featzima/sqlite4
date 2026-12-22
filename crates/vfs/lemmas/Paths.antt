@@ -1,0 +1,14 @@
+-- A path with a zero at its end.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.std.specs.System.Linux use ends_at_first_zero
+from RattleGenerated.Prelude use List, [], ℕ, false, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌
+
+-- One more byte that isn't zero leaves the zero at the end the first one.
+pub ends_later : (string : List ℕ) (byte : ℕ) → byte ≢ 0 → ends_at_first_zero (string ++ [ 0 ]) ≡ true
+    → ends_at_first_zero ((string ++ [ byte ]) ++ [ 0 ]) ≡ true
+ends_later [] zero is_not _ = absurd (is_not refl)
+ends_later [] (suc _) _ _ = refl
+ends_later (zero ∷ []) _ _ ends = absurd (cc ends)
+ends_later (zero ∷ _ ∷ _) _ _ ends = absurd (cc ends)
+ends_later (suc _ ∷ rest) byte is_not ends = ends_later rest byte is_not ends

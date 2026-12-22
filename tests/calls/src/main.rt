@@ -1,4 +1,5 @@
-//! calls: calls each function of crates/capi once, so that this program's verdict covers all of them.
+//! calls [FILE]: calls each function of crates/capi once, so that this program's verdict covers all of them. FILE is a
+//! database.
 //!
 //! It also starts a thread. That brings in what a thread does at its end, which the C library needs too.
 
@@ -42,9 +43,49 @@ fn rows() {
     capi::row_free(None);
 }
 
+fn columns() {
+    let sql = b"CREATE TABLE t(id INTEGER PRIMARY KEY, \"a name\" VARCHAR(20) NOT NULL DEFAULT 'it''s') STRICT";
+    let columns = capi::columns_new(sql).unwrap();
+    assert_eq!(capi::columns_options(&columns), 2);
+    let numbers = capi::columns_numbers(&columns);
+    assert_eq!(numbers.len(), 24);
+    assert_eq!((numbers[5], numbers[7]), (68, 18));
+    assert_eq!((numbers[17], numbers[19]), (66, 1));
+    assert_eq!(capi::columns_bytes(&columns), b"idINTEGERa nameVARCHAR(20)it's");
+    capi::columns_free(Some(columns));
+    assert!(capi::columns_new(b"CREATE INDEX i ON t(id)").is_none());
+}
+
+/// Says how many rows the database's first table has, and what it is made of.
+fn database(path: &str) {
+    let mut status = 0;
+    let Some(mut database) = capi::database_open(path.as_bytes(), &mut status) else {
+        println!("{path}: status {status}");
+        return;
+    };
+    let mut rows = capi::rows_new(&database, 1, 5);
+    let (mut count, mut size) = (0, 0);
+    let status = loop {
+        let status = capi::rows_read(&mut rows, &mut database, 1000);
+        count += capi::rows_numbers(&rows).len() / 14;
+        size += capi::rows_bytes(&rows).len();
+        if status != 100 {
+            break status;
+        }
+    };
+    let format = capi::database_number(&mut database, 2);
+    println!("{path}: {count} rows with {size} bytes, status {status}, format {format}");
+    capi::rows_free(Some(rows));
+    capi::database_free(Some(database));
+}
+
 fn main() {
     integers();
     rows();
+    columns();
     std::thread::spawn(rows).join().unwrap();
+    for path in std::env::args().skip(1) {
+        database(&path);
+    }
     println!("each function was called");
 }

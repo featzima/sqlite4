@@ -18,34 +18,14 @@ static void fail(const char *what){
 
 /* ---- Programs for SQLite's virtual machine */
 
-static Parse parse;
-
-static Vdbe *start_program(int registers, int cursors, int parameters){
-  Vdbe *v;
-  sqlite3ParseObjectInit(&parse, db);
-  parse.nMem = registers;
-  parse.nTab = cursors;
-  parse.nVar = parameters;
-  v = sqlite3GetVdbe(&parse);
-  if( v==0 ) fail("out of memory");
-  return v;
-}
-
-static sqlite3_stmt *end_program(Vdbe *v, int results){
-  sqlite3VdbeAddOp0(v, OP_Halt);
-  sqlite3VdbeSetNumCols(v, results);
-  sqlite3VdbeMakeReady(v, &parse);
-  parse.pVdbe = 0;
-  sqlite3ParseObjectReset(&parse);
-  return (sqlite3_stmt*)v;
-}
+#include "programs.h"
 
 /* What OP_Column gives for a column that the record doesn't have: a text at this address. */
 static const char missing[] = "missing";
 
 /* Reads `wanted` columns of the record in parameter 1. */
 static sqlite3_stmt *reader(int wanted){
-  Vdbe *v = start_program(wanted+1, 1, 1);
+  Vdbe *v = start_program(db, wanted+1, 1, 1);
   int i;
   sqlite3VdbeAddOp2(v, OP_Variable, 1, 1);
   sqlite3VdbeAddOp3(v, OP_OpenPseudo, 0, 1, wanted);
@@ -61,18 +41,12 @@ static sqlite3_stmt *reader(int wanted){
 
 /* Writes a record of `columns` parameters. */
 static sqlite3_stmt *writer(int columns){
-  Vdbe *v = start_program(columns+1, 0, columns);
+  Vdbe *v = start_program(db, columns+1, 0, columns);
   int i;
   for(i=1; i<=columns; i++) sqlite3VdbeAddOp2(v, OP_Variable, i, i);
   sqlite3VdbeAddOp3(v, OP_MakeRecord, 1, columns, columns+1);
   sqlite3VdbeAddOp2(v, OP_ResultRow, columns+1, 1);
   return end_program(v, 1);
-}
-
-/* A program made by hand gives SQLITE_ERROR for every error, and keeps the real one. */
-static int step(sqlite3_stmt *statement){
-  int status = sqlite3_step(statement);
-  return status==SQLITE_ERROR ? ((Vdbe*)statement)->rc : status;
 }
 
 /* Keeps the programs for short rows, since most rows are short. */
@@ -293,7 +267,7 @@ static void time_read_rows(int times){
   Records records = gather(1);
   int rows = records.count, wanted = records.wanted, again, i, column;
   int record = rows+1, counter = rows+2, first = rows+3;
-  Vdbe *v = start_program(rows+2+wanted, 1, rows);
+  Vdbe *v = start_program(db, rows+2+wanted, 1, rows);
   sqlite3_stmt *statement;
   for(i=1; i<=rows; i++) sqlite3VdbeAddOp2(v, OP_Variable, i, i);
   sqlite3VdbeAddOp2(v, OP_Integer, times, counter);
@@ -325,7 +299,7 @@ static void time_write_rows(int times){
     n += parse_row(z, columns+n);
   }
   starts[rows] = n;
-  v = start_program(n+2, 0, n);
+  v = start_program(db, n+2, 0, n);
   for(i=1; i<=n; i++) sqlite3VdbeAddOp2(v, OP_Variable, i, i);
   sqlite3VdbeAddOp2(v, OP_Integer, times, n+2);
   again = sqlite3VdbeCurrentAddr(v);

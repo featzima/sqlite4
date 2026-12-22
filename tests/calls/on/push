@@ -1,0 +1,14 @@
+#!/bin/bash
+# push FOLDER: takes a folder in $FILES to the Android device $ANDROID_SERIAL. Links and permissions stay as they are.
+set -euo pipefail
+adb=${ADB:-$HOME/Library/Android/sdk/platform-tools/adb} there=/data/local/tmp/sqlite4-files
+cd "$FILES"
+packed=$(mktemp packed.XXXXXX) folder=${1#"$FILES"/}
+trap 'rm -f "$packed"' EXIT
+# What nobody may read can't be packed as it is.
+hidden=$(find "$folder" -type f ! -perm -u+r)
+[ -z "$hidden" ] || chmod u+r $hidden
+COPYFILE_DISABLE=1 tar --format ustar -cf "$packed" "$folder"
+[ -z "$hidden" ] || chmod u-r $hidden
+"$adb" push "$packed" $there/ > /dev/null 2>&1
+"$adb" shell "cd $there && tar -xf $packed && rm $packed" "${hidden:+&& chmod 0 ${hidden//$'\n'/ }}"

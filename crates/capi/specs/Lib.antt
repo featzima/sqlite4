@@ -1,6 +1,7 @@
--- What the C interface says of a row's columns
+-- What the C interface says of a row's columns, and how reading ends
 
 from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.batch.types use Damaged, End, Ending, Failed, Full
 from Rattle.rowcodec.specs use encode, longest
 from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
 from RattleGenerated.Prelude use List, [], cond, leb, length, pos, ℤ, ◌∷◌
@@ -45,3 +46,10 @@ bytes Null = []
 abbrev pub size : List Value → ℕ
 size [] = 0
 size (value ∷ row) = cond (leb (length (encode (value ∷ row))) longest) (length (encode (value ∷ row))) 0
+
+-- The numbers of SQLITE_ROW, SQLITE_DONE, SQLITE_CORRUPT and SQLITE_IOERR
+abbrev pub status : Ending → ℕ
+status Full = 100
+status End = 101
+status Damaged = 11
+status Failed = 10

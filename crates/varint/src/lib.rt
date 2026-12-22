@@ -7,7 +7,8 @@ ghost { from Rattle.bytes.specs use splice };
 
 /// Reads the integer at the start of `bytes`. Gives it and its length, or `None` if the bytes end too early.
 pub fn read(bytes: &[u8]) -> Option<(u64, usize)>
-    ensures { result ≡ specs.varint bytes.now }
+    ensures value { result ≡ specs.varint bytes.now }
+    ensures fits { (value size : ℕ) → result ≡ Some (value, size) → (0 < size) × (size ≤ length bytes.now) × (size ≤ 9) }
 {
     let mut value = 0u64;
     let mut taken = 0usize;

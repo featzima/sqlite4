@@ -1,0 +1,147 @@
+//! Many rows at once, as plain numbers and bytes that a caller in another language can read by itself.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use database::{Database, Scan, Step};
+use rowcodec::{Value, Values, read_to};
+use std::fs::logged::Logged;
+
+ghost { from Rattle.batch.types use Batch as BatchValue };
+ghost { from Rattle.database.specs use left_in };
+ghost { from Rattle.database.types use Row };
+ghost { from Rattle.rowcodec.specs use decode };
+ghost { from Rattle.rowcodec.types use Value };
+ghost { from Rattle.vfs.specs use Fits };
+
+/// Each value is two numbers. The lowest three bits of the first are its kind, as SQLite's C interface numbers them, and
+/// the others are how many bytes a text or a blob has. The second is an integer itself, the bits of a real, or the place
+/// where a text or a blob starts in `bytes`.
+#[derive(Drop)]
+pub struct Batch {
+    pub numbers: Vec<i64>,
+    pub bytes: Vec<u8>,
+}
+
+/// How reading a batch ended.
+#[derive(Clone, Copy)]
+pub enum Ending {
+    /// It has at least one row, and the table may have more.
+    Full,
+    /// The table has no more rows.
+    End,
+    Damaged,
+    /// A page can't be read.
+    Failed,
+}
+
+#[inline]
+#[total]
+fn head(kind: u64, size: usize) -> i64
+    requires { kind < 8 }
+    ensures { result ≡ specs.head kind size }
+{
+    (size as u64).wrapping_mul(8).wrapping_add(kind).cast_signed()
+}
+
+impl<'a> Values<'a> for Batch {
+    ghost has = { specs.Has };
+
+    #[inline]
+    #[total]
+    fn add(&mut self, value: Value<'a>) {
+        let (first, second) = match value {
+            Value::Integer(number) => (head(1, 0), number),
+            Value::Real(bits) => (head(2, 0), bits.cast_signed()),
+            Value::Text(text) => (head(3, text.len()), self.put(text)),
+            Value::Blob(blob) => (head(4, blob.len()), self.put(blob)),
+            Value::Null => (head(5, 0), 0),
+        };
+        self.numbers.push(first);
+        self.numbers.push(second);
+    }
+}
+
+impl Batch {
+    #[total]
+    pub fn new() -> Batch
+        ensures { specs.Has result [] }
+    {
+        Batch { numbers: Vec::new(), bytes: Vec::new() }
+    }
+
+    #[total]
+    pub fn clear(&mut self)
+        ensures { specs.Has self.new [] }
+    {
+        self.numbers.clear();
+        self.bytes.clear();
+    }
+
+    /// Adds bytes, and says where they start.
+    #[inline]
+    #[total]
+    fn put(&mut self, bytes: &[u8]) -> i64
+        ensures numbers { self.new.numbers ≡ self.old.numbers }
+        ensures bytes { self.new.bytes ≡ self.old.bytes ++ bytes.now }
+        ensures place { result ≡ pos (length self.old.bytes) }
+    {
+        let place = self.bytes.len() as i64;
+        self.bytes.extend_from_slice(bytes);
+        place
+    }
+
+    /// Adds a row. `false` if its record is damaged, and then nothing changes.
+    fn add_row(&mut self, rowid: i64, record: &[u8], columns: usize) -> bool
+        ensures {
+            (old : List Value) → specs.Has self.old old
+            → specs.Adds (specs.row_with columns rowid (decode columns record.now)) result (specs.Has self.new) old
+        }
+    {
+        let (numbers, bytes) = (self.numbers.len(), self.bytes.len());
+        self.add(Value::Integer(rowid));
+        let Some(count) = read_to(record, columns, self) else {
+            self.numbers.truncate(numbers);
+            self.bytes.truncate(bytes);
+            return false;
+        };
+        for _ in count..columns {
+            self.add(Value::Null);
+        }
+        self.add(Value::Integer((count as u64).cast_signed()));
+        true
+    }
+
+    /// Replaces the batch by the next rows of a table, until its numbers or its bytes take this much memory. A row is its
+    /// rowid, then the first `columns` of its record, and then how many of those the record has. The others are NULL.
+    pub fn read<F: Logged>(&mut self, database: &mut Database<F>, scan: &mut Scan, columns: usize, enough: usize) -> Ending
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file database.new.pager.reader.file) content
+            → Fits (F-Logged.file database.old.pager.reader.file) content
+        }
+        ensures rows {
+            (added : List Row) × (values : List Value)
+            × (specs.values_of columns added ≡ Some values) × specs.Has self.new values
+            × ((content : List ℕ) → Fits (F-Logged.file database.new.pager.reader.file) content
+               → specs.Ends columns result (left_in content scan.old) added (left_in content scan.new))
+        }
+    {
+        self.clear();
+        let mut record = Vec::new();
+        loop {
+            match database.next(scan, &mut record) {
+                Step::Row(rowid) => {
+                    if !self.add_row(rowid, &record, columns) {
+                        return Ending::Damaged;
+                    }
+                }
+                Step::End => return Ending::End,
+                Step::Damaged => return Ending::Damaged,
+                Step::Failed => return Ending::Failed,
+            }
+            if self.numbers.len() >= enough / 8 || self.bytes.len() >= enough {
+                return Ending::Full;
+            }
+        }
+    }
+}

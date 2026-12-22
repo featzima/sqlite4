@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.pager.crate.given use impl-Pager-F-new-given
+from Rattle.pager.specs use AreKept
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from RattleGenerated.Prelude use length, ◌≡◌
+
+abbrev pub impl-Pager-F-new {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → (g : _) → impl-Pager-F-new-given {𝓁, _} g
+impl-Pager-F-new g = record {
+  loop-slots = λ now.
+    (length now.slots ≡ now.for-counter) × (now.for-counter ≤ 512)
+    × AreKept (g.F-Logged.file now.reader.file) now.layout.page_size now.slots;
+}

@@ -1,0 +1,72 @@
+//! What the pages of a database file hold. The format is in specs/Lib.antt.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod cell;
+mod layout;
+mod node;
+
+pub use cell::cell;
+pub use layout::{HEADER, layout};
+pub use node::{child, node, pointer};
+
+/// How a file is divided into pages.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub page_size: usize,
+    /// How many bytes of each page SQLite uses. The rest is for extensions.
+    pub usable: usize,
+    /// How many pages there are. An empty file has none.
+    pub count: u32,
+    /// How many bytes the file has. It may end within its last page, and then zeros stand for the rest of that.
+    pub size: usize,
+    ghost sizes: { (512 ≤ page_size) × (page_size ≤ 65536) × (480 ≤ usable) × (usable ≤ page_size) },
+}
+
+#[derive(Clone, Copy)]
+pub enum Problem {
+    NotADatabase,
+    Damaged,
+}
+
+/// A page of a table's B-tree. Its leaves have the rows, and each other page the numbers of its children.
+#[derive(Clone, Copy)]
+pub struct Node {
+    pub is_leaf: bool,
+    /// How many cells it has. A page that isn't a leaf has one child more than that.
+    pub count: usize,
+    /// Where the cells' places on the page stand, with two bytes each.
+    pub places: usize,
+}
+
+/// A row on a leaf. If its record is long, only the start of it is there.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub rowid: i64,
+    /// How long the record is
+    pub size: usize,
+    /// Where it starts on the page, and how many of its bytes are there. If that isn't all, the number of the first
+    /// overflow page follows.
+    pub start: usize,
+    pub local: usize,
+}
+
+/// The number in the two bytes at `start`, the highest first.
+#[inline]
+pub fn read_16(bytes: &[u8], start: usize) -> usize
+    requires { start + 2 ≤ length bytes.now }
+    ensures { result ≡ specs.number_at 2 start bytes.now }
+    ensures fits { result < 2 ^ 16 }
+{
+    bytes[start] as usize * 256 + bytes[start + 1] as usize
+}
+
+/// The number in the four bytes at `start`, the highest first.
+#[inline]
+pub fn read_32(bytes: &[u8], start: usize) -> u32
+    requires { start + 4 ≤ length bytes.now }
+    ensures { result ≡ specs.number_at 4 start bytes.now }
+{
+    ((bytes[start] as u32 * 256 + bytes[start + 1] as u32) * 256 + bytes[start + 2] as u32) * 256 + bytes[start + 3] as u32
+}

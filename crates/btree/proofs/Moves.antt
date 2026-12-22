@@ -1,0 +1,302 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Moves ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.crate.needs use
+    scan-impl-Scan-enter-invariant_of-self-goal, scan-impl-Scan-enter-returns-else-is_root-clause-rows-goal,
+    scan-impl-Scan-enter-returns-else-node-clause-rows-goal, scan-impl-Scan-go_on-invariant_of-self-2-goal,
+    scan-impl-Scan-go_on-invariant_of-self-else-cell-goal, scan-impl-Scan-go_on-invariant_of-self-in-Some-goal,
+    scan-impl-Scan-go_on-invariant_of-self-then-not-is_leaf-goal, scan-impl-Scan-go_on-prove-3-goal,
+    scan-impl-Scan-go_on-prove-goal, scan-impl-Scan-go_on-returns-clause-rows-goal,
+    scan-impl-Scan-go_on-returns-else-cell-clause-rows-goal, scan-impl-Scan-go_on-returns-else-node-clause-rows-goal,
+    scan-impl-Scan-go_on-returns-in-Some-clause-rows-goal, scan-impl-Scan-go_on-returns-then-next-end-clause-rows-goal,
+    scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-less-goal,
+    scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-rows-goal
+from Rattle.btree.specs use GoesOn, IsLast, Reads, Rows, before, page_rows, pending, record_of, row, tree, whole, width, work
+from Rattle.btree.specs.Lemmas.Moves use
+    child_end, entered, leaf_end, no_cell, no_cells, no_node, no_record, one_child, one_row, read_failed, unsound
+from Rattle.btree.specs.Lemmas.Pending use pending-last
+from Rattle.btree.specs.Lemmas.Places use is_last, less_deeper, set_is_last, sound-append, sound_with
+from Rattle.btree.types use Place
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.page.specs use cell, child, node, pointer
+from Rattle.page.types use Node
+from RattleGenerated.Prelude use List, None, Some, [], false, inl, inr, length, refl, take, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from native.List use get_elem?, length-append, length-take_of_le, set
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub scan-impl-Scan-enter-invariant_of-self {𝓁} : scan-impl-Scan-enter-invariant_of-self-goal {𝓁}
+scan-impl-Scan-enter-invariant_of-self generics known =
+    let places = known.args.self.old.places in
+    let new : Place = record { number = known.args.number; next = 0 } in
+    let is : known.borrow-push.new ≡ places ++ [ new ] = known.push.ensures.value in
+    let few : length places < 20 = omega only (known.len.ensures.value, known.if-len-ge20.is) in
+    let there : 0 < known.args.number = grind only (known.is_page.ensures.value, known.if-not-is_page.is) in
+    let ends : IsLast places known.borrow-push.new new =
+        (is, few, known.ranges.self-invariant.sound.1, there, omega) in
+    record {
+      sound = sound_with places known.borrow-push.new new ends;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub scan-impl-Scan-enter-returns-else-node-clause-rows {𝓁} : scan-impl-Scan-enter-returns-else-node-clause-rows-goal {𝓁}
+scan-impl-Scan-enter-returns-else-node-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let number = known.args.number in
+    let bytes = known.in-Some.field-0 in
+    let same : bytes.now ≡ disk number = known.page-bytes.ensures.bytes world bytes fits known.in-Some.is in
+    let none : node layout number (disk number) ≡ None =
+        ap (node layout number) (sym same) ∙ sym known.node-node.ensures.value ∙ known.in-None-node.is in
+    unsound layout disk (20 - length known.args.self.old.places) known.args.is_root number (rw none refl)
+
+pub scan-impl-Scan-enter-returns-else-is_root-clause-rows {𝓁}
+    : scan-impl-Scan-enter-returns-else-is_root-clause-rows-goal {𝓁}
+scan-impl-Scan-enter-returns-else-is_root-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let number = known.args.number in
+    let bytes = known.in-Some.field-0 in
+    let it = known.in-Some-node.field-0 in
+    let same : bytes.now ≡ disk number = known.page-bytes.ensures.bytes world bytes fits known.in-Some.is in
+    let is : node layout number (disk number) ≡ Some it =
+        ap (node layout number) (sym same) ∙ sym known.node-node.ensures.value ∙ known.in-Some-node.is in
+    let why : (known.args.is_root ≡ false) ⊎ ((it.is_leaf ≡ false) × ¬ (number ≡ 1)) =
+        elim known.not-then-is_root.branch [
+          | inl way ↦ inl way.if-is_root.is
+          | inr way ↦ inr (way.if-is_leaf.is, way.if-number-eq1.is)
+        ] in
+    unsound layout disk (20 - length known.args.self.old.places) known.args.is_root number
+        (rw is (no_cells known.args.is_root number it known.if-count-eq0.is why))
+
+pub scan-impl-Scan-go_on-prove {𝓁} : scan-impl-Scan-go_on-prove-goal {𝓁}
+scan-impl-Scan-go_on-prove generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let is : length places ≡ depth = sym known.len-depth.ensures.value in
+    let found : get_elem? places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let some : 0 < depth = omega only known.if-depth-eq0.is in
+    let sound = known.ranges.self-invariant.sound in
+    is_last places depth known.element-value.value is found some sound.0 sound.1
+
+pub scan-impl-Scan-go_on-returns-else-node-clause-rows {𝓁} : scan-impl-Scan-go_on-returns-else-node-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-else-node-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let place = known.element-value.value in
+    let bytes = known.in-Some.field-0 in
+    let same : bytes.now ≡ disk place.number =
+        known.page-bytes.ensures.bytes world bytes (rw (← known.end-pages) fits) known.in-Some.is in
+    let none : node layout place.number (disk place.number) ≡ None =
+        ap (node layout place.number) (sym same) ∙ sym known.node-node.ensures.value ∙ known.in-None-node.is in
+    ap (λ it. pending 20 layout disk it whole) known.prove.0
+        ∙ no_node layout disk (take (known.len-depth.result - 1) known.args.self.old.places) place none
+
+pub scan-impl-Scan-go_on-returns-then-next-end-clause-rows {𝓁}
+    : scan-impl-Scan-go_on-returns-then-next-end-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-then-next-end-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let init = take (known.len-depth.result - 1) known.args.self.old.places in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let is_node = (known.prove-2 world (rw (← known.end-pages) fits)).1 in
+    let ends : pending 20 layout disk (init ++ [ place ]) whole ≡ pending 20 layout disk init whole =
+        elim known.if-is_leaf.branch [
+          | inl way ↦
+            leaf_end layout disk init place it is_node way.if-is_leaf.is
+                (omega only (way.end-is, known.if-next-end.is))
+          | inr way ↦
+            child_end layout disk init place it is_node way.if-is_leaf.is
+                (omega only (way.end-is, way.end.is, known.if-next-end.is))
+        ] in
+    let new : known.args.self.new.places ≡ init = rw known.end-self known.truncate.ensures.keeps in
+    ap (λ it. pending 20 layout disk it whole) known.prove.0 ∙ ends ∙ ap (λ it. pending 20 layout disk it whole) (sym new)
+
+pub scan-impl-Scan-go_on-prove-3 {𝓁} : scan-impl-Scan-go_on-prove-3-goal {𝓁}
+scan-impl-Scan-go_on-prove-3 generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let new : Place = record { number = place.number; next = place.next + 1 } in
+    let fits = known.node-node.ensures.fits it known.in-Some-node.is in
+    let small : new.next + 2 ≤ width =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ omega only (way.end-is, known.if-next-end.is, fits, known.ranges.self-layout-invariant.sizes)
+          | inr way ↦
+            omega only (way.end-is, way.end.is, known.if-next-end.is, fits, known.ranges.self-layout-invariant.sizes)
+        ] in
+    let before : depth - 1 ≤ length places = omega only known.len-depth.ensures.value in
+    let is : known.borrow-deref_mut.new ≡ set places (depth - 1) new =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+            ∙ ap (λ it. set it (depth - 1) new) known.deref_mut.ensures.before in
+    subst (λ it. IsLast (take (depth - 1) places) it new) (sym is)
+        (set_is_last (take (depth - 1) places) places place new (depth - 1) known.prove
+            (length-take_of_le (depth - 1) places before) known.prove.3 small)
+
+pub scan-impl-Scan-go_on-invariant_of-self-then-not-is_leaf {𝓁} : scan-impl-Scan-go_on-invariant_of-self-then-not-is_leaf-goal {𝓁}
+scan-impl-Scan-go_on-invariant_of-self-then-not-is_leaf generics known =
+    let init = take (known.len-depth.result - 1) known.args.self.old.places in
+    let new : Place = record { number = known.element-value.value.number; next = known.element-value.value.next + 1 } in
+    record {
+      sound = sound_with init known.borrow-deref_mut.new new known.prove-3;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub scan-impl-Scan-go_on-invariant_of-self-else-cell {𝓁} : scan-impl-Scan-go_on-invariant_of-self-else-cell-goal {𝓁}
+scan-impl-Scan-go_on-invariant_of-self-else-cell generics known =
+    let init = take (known.len-depth.result - 1) known.args.self.old.places in
+    let new : Place = record { number = known.element-value.value.number; next = known.element-value.value.next + 1 } in
+    record {
+      sound = sound_with init known.borrow-deref_mut.new new known.prove-3;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub scan-impl-Scan-go_on-invariant_of-self-in-Some {𝓁} : scan-impl-Scan-go_on-invariant_of-self-in-Some-goal {𝓁}
+scan-impl-Scan-go_on-invariant_of-self-in-Some generics known =
+    let init = take (known.len-depth.result - 1) known.args.self.old.places in
+    let new : Place = record { number = known.element-value.value.number; next = known.element-value.value.next + 1 } in
+    record {
+      sound = sound_with init known.borrow-deref_mut.new new known.prove-3;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub scan-impl-Scan-go_on-invariant_of-self-2 {𝓁} : scan-impl-Scan-go_on-invariant_of-self-2-goal {𝓁}
+scan-impl-Scan-go_on-invariant_of-self-2 generics known =
+    let init = take (known.len-depth.result - 1) known.args.self.old.places in
+    let new : Place = record { number = known.element-value.value.number; next = known.element-value.value.next + 1 } in
+    record {
+      sound = sound_with init known.borrow-deref_mut.new new known.prove-3;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-less {𝓁}
+    : scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-less-goal {𝓁}
+scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-less generics known none =
+    let places = known.args.self.old.places in
+    let init = take (known.len-depth.result - 1) places in
+    let place = known.element-value.value in
+    let next : Place = record { number = place.number; next = place.next + 1 } in
+    let under : Place = record { number = known.child-child.result; next = 0 } in
+    let went = rw none at known.enter.ensures.places in
+    let longer : length known.borrow-deref_mut.new ≡ length init + 1 =
+        ap length known.prove-3.0 ∙ length-append init [ next ] in
+    let new : known.args.self.new.places ≡ (init ++ [ next ]) ++ [ under ] =
+        rw known.end-self (went.2 ∙ ap (λ it. it ++ [ under ]) known.prove-3.0) in
+    let less = less_deeper init place known.child-child.result (omega only (went.0, longer)) (omega only known.prove-3.4) in
+    subst (λ it. work 20 it < work 20 places) (sym new)
+        (subst (λ it. work 20 ((init ++ [ next ]) ++ [ under ]) < work 20 it) (sym known.prove.0) less)
+
+pub scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-rows {𝓁}
+    : scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-then-not-is_leaf-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let places = known.args.self.old.places in
+    let init = take (known.len-depth.result - 1) places in
+    let place = known.element-value.value in
+    let next : Place = record { number = place.number; next = place.next + 1 } in
+    let it = known.in-Some-node.field-0 in
+    let number = known.child-child.result in
+    let under : Place = record { number = number; next = 0 } in
+    let read = known.prove-2 world (known.enter.ensures.earlier world fits) in
+    let few : place.next ≤ it.count =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ absurd (grind only (way.if-is_leaf.is, known.if-not-is_leaf.is))
+          | inr way ↦ omega only (way.end-is, way.end.is, known.if-next-end.is)
+        ] in
+    let now = known.borrow-deref_mut.new in
+    let levels : 20 - length init - 1 ≡ 20 - length now =
+        omega only (ap length known.prove-3.0 ∙ length-append init [ next ]) in
+    let is_child : child layout it (disk place.number) place.next ≡ number =
+        ap (λ b. child layout it b place.next) (sym read.0) ∙ sym known.child-child.ensures.value in
+    let left : ℕ → List Place → Rows = λ n it. pending n layout disk it whole in
+    let is : left 20 places ≡ before (tree (20 - length now) layout disk false number) (left 20 now) =
+        ap (left 20) known.prove.0 ∙ one_child layout disk init place it read.1 known.if-not-is_leaf.is few
+            ∙ ap (λ n. before (tree n layout disk false (child layout it (disk place.number) place.next)) (left 20 (init ++ [ next ]))) levels
+            ∙ ap (λ n. before (tree (20 - length now) layout disk false n) (left 20 (init ++ [ next ]))) is_child
+            ∙ ap (λ it. before (tree (20 - length now) layout disk false number) (left 20 it)) (sym known.prove-3.0) in
+    let after : known.enter.result ≡ None → left 20 known.args.self.new.places
+            ≡ before (page_rows (tree (20 - length now - 1) layout disk false) layout disk number 0) (left 20 now) =
+        λ none.
+            let went = rw none at known.enter.ensures.places in
+            let new : known.args.self.new.places ≡ now ++ [ under ] = rw known.end-self went.2 in
+            ap (left 20) new ∙ pending-last 20 layout disk now under whole in
+    entered layout disk (20 - length now) number known.enter.result known.args.buffer.new (left 20 places) (left 20 now)
+        (left 20 known.args.self.new.places) (known.enter.ensures.rows world fits) is after
+
+-- What is on the leaf at the scan's next place
+pub scan-impl-Scan-go_on-returns-else-cell-clause-rows {𝓁} : scan-impl-Scan-go_on-returns-else-cell-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-else-cell-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let places = known.args.self.old.places in
+    let init = take (known.len-depth.result - 1) places in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let read = known.prove-2 world (rw (← known.end-pages) fits) in
+    let more : place.next < it.count =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ omega only (way.end-is, known.if-next-end.is)
+          | inr way ↦ absurd (grind only (way.if-is_leaf.is, known.if-not-is_leaf.is))
+        ] in
+    let none : cell layout (disk place.number) (pointer layout it (disk place.number) place.next) ≡ None =
+        ap (λ b. cell layout b (pointer layout it b place.next)) (sym read.0)
+            ∙ ap (cell layout known.in-Some.field-0.now) (sym known.pointer-start.ensures.value)
+            ∙ sym known.cell-cell.ensures.value ∙ known.in-None-cell.is in
+    ap (λ it. pending 20 layout disk it whole) known.prove.0
+        ∙ no_cell layout disk init place it read.1 known.if-not-is_leaf.is more none
+
+pub scan-impl-Scan-go_on-returns-in-Some-clause-rows {𝓁} : scan-impl-Scan-go_on-returns-in-Some-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-in-Some-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let places = known.args.self.old.places in
+    let init = take (known.len-depth.result - 1) places in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let at = known.in-Some-cell.field-0 in
+    let read = known.prove-2 world (known.read.ensures.earlier world fits) in
+    let more : place.next < it.count =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ omega only (way.end-is, known.if-next-end.is)
+          | inr way ↦ absurd (grind only (way.if-is_leaf.is, known.if-not-is_leaf.is))
+        ] in
+    let is_cell : cell layout (disk place.number) (pointer layout it (disk place.number) place.next) ≡ Some at =
+        ap (λ b. cell layout b (pointer layout it b place.next)) (sym read.0)
+            ∙ ap (cell layout known.in-Some.field-0.now) (sym known.pointer-start.ensures.value)
+            ∙ sym known.cell-cell.ensures.value ∙ known.in-Some-cell.is in
+    read_failed (pending 20 layout disk places whole) (pending 20 layout disk known.args.self.new.places whole)
+        (record_of layout disk (disk place.number) at) known.in-Some-read.field-0 known.args.buffer.new
+        (rw known.in-Some-read.is at known.read.ensures.record world fits)
+        (λ none. ap (λ it. pending 20 layout disk it whole) known.prove.0
+            ∙ no_record layout disk init place it read.1 at known.if-not-is_leaf.is more is_cell none)
+
+pub scan-impl-Scan-go_on-returns-clause-rows {𝓁} : scan-impl-Scan-go_on-returns-clause-rows-goal {𝓁}
+scan-impl-Scan-go_on-returns-clause-rows generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.self.old.layout in
+    let places = known.args.self.old.places in
+    let init = take (known.len-depth.result - 1) places in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let at = known.in-Some-cell.field-0 in
+    let read = known.prove-2 world (known.read.ensures.earlier world fits) in
+    let more : place.next < it.count =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ omega only (way.end-is, known.if-next-end.is)
+          | inr way ↦ absurd (grind only (way.if-is_leaf.is, known.if-not-is_leaf.is))
+        ] in
+    let is_cell : cell layout (disk place.number) (pointer layout it (disk place.number) place.next) ≡ Some at =
+        ap (λ b. cell layout b (pointer layout it b place.next)) (sym read.0)
+            ∙ ap (cell layout known.in-Some.field-0.now) (sym known.pointer-start.ensures.value)
+            ∙ sym known.cell-cell.ensures.value ∙ known.in-Some-cell.is in
+    let is_record : record_of layout disk (disk place.number) at ≡ Some known.args.buffer.new =
+        rw known.in-None-read.is at known.read.ensures.record world fits in
+    let new : known.args.self.new.places ≡ init ++ [ record { number = place.number; next = place.next + 1 } ] =
+        rw known.end-self known.prove-3.0 in
+    ap (λ it. pending 20 layout disk it whole) known.prove.0
+        ∙ one_row layout disk init place it read.1 at known.args.buffer.new known.if-not-is_leaf.is more is_cell is_record
+        ∙ ap (λ it. row at.rowid known.args.buffer.new (pending 20 layout disk it whole)) (sym new)

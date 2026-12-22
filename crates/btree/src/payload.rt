@@ -1,0 +1,66 @@
+//! Reads a record, with its overflow pages.
+
+use crate::{Pages, Step, is_page};
+use page::{Cell, Layout, read_32};
+
+/// Puts the record of a cell on this page in place of what the buffer had, or says why it can't.
+#[inline]
+pub fn read<P: Pages>(layout: &Layout, pages: &mut P, number: u32, cell: &Cell, buffer: &mut Vec<u8>) -> Option<Step>
+    requires number { 0 < number }
+    requires size { P-Pages.size pages.old ≡ layout.now.page_size }
+    requires cell {
+        (cell.now.start + cell.now.local ≤ layout.now.usable) × (cell.now.local ≤ cell.now.size)
+            × (cell.now.local < cell.now.size → cell.now.start + cell.now.local + 4 ≤ layout.now.page_size)
+    }
+    ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+    ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+    ensures record {
+        (world : P-Pages.World) → P-Pages.fits pages.new world
+        → specs.Reads (specs.record_of layout.now (P-Pages.disk world) (P-Pages.disk world number) cell.now) result buffer.new
+    }
+{
+    buffer.clear();
+    if cell.size > layout.page_size * layout.count as usize {
+        return Some(Step::Damaged);
+    }
+    let Some(bytes) = pages.page(number) else {
+        return Some(Step::Failed);
+    };
+    let end = cell.start + cell.local;
+    buffer.extend_from_slice(&bytes[cell.start..end]);
+    if cell.local < cell.size {
+        let first = read_32(bytes, end);
+        return read_overflow(layout, pages, first, cell.size - cell.local, buffer);
+    }
+    None
+}
+
+/// Adds `size` bytes, from this overflow page on.
+fn read_overflow<P: Pages>(layout: &Layout, pages: &mut P, first: u32, size: usize, buffer: &mut Vec<u8>) -> Option<Step>
+    requires size { P-Pages.size pages.old ≡ layout.now.page_size }
+    ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+    ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+    ensures record {
+        (world : P-Pages.World) → P-Pages.fits pages.new world
+        → specs.Reads (specs.append buffer.old (specs.overflow size layout.now (P-Pages.disk world) size first)) result buffer.new
+    }
+{
+    let mut next = first;
+    let mut left = size;
+    while left > 0 {
+        if !is_page(layout, next) {
+            return Some(Step::Damaged);
+        }
+        let part = if left < layout.usable - 4 { left } else { layout.usable - 4 };
+        if (next as usize - 1) * layout.page_size + (4 + part) > layout.size {
+            return Some(Step::Damaged);
+        }
+        let Some(bytes) = pages.page(next) else {
+            return Some(Step::Failed);
+        };
+        buffer.extend_from_slice(&bytes[4..4 + part]);
+        next = read_32(bytes, 0);
+        left -= part;
+    }
+    None
+}

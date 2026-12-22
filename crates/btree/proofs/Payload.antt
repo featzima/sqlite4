@@ -1,0 +1,102 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Payload ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.crate.needs use
+    payload-read-returns-clause-record-goal, payload-read-returns-then-local-size-clause-record-goal,
+    payload-read_overflow-loop-left-preserved-goal, payload-read_overflow-returns-clause-record-goal
+from Rattle.btree.specs use Reads, append, overflow, reaches, record_of
+from Rattle.btree.specs.Lemmas.Payload use no_more_pages, one_more_page
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.page.specs use number_at
+from RattleGenerated.Prelude use List, None, Some, [], drop, false, inl, inr, ltb, min, refl, take, true, ◌++◌, ◌≡◌
+from native.List use drop-take
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A range of a slice, as the specification takes it.
+range : (bytes : List ℕ) (start end size : ℕ) → end ≡ start + size → drop start (take end bytes) ≡ take size (drop start bytes)
+range bytes start end size is =
+    let same : end - start ≡ size = omega only is in
+    drop-take start end bytes ∙ ap (λ n. take n (drop start bytes)) same
+
+pub payload-read_overflow-loop-left-preserved {𝓁} : payload-read_overflow-loop-left-preserved-goal {𝓁}
+payload-read_overflow-loop-left-preserved generics known =
+    let layout = known.args.layout.now in
+    let before = known.loop-left.invariant in
+    let bytes = known.in-Some.field-0 in
+    let next = known.loop-left.next in
+    let size = known.loop-left.left in
+    let part = known.if-left-usable.part in
+    let ensures = known.page-bytes.ensures in
+    let is_min : part ≡ min size (layout.usable - 4) =
+        elim known.if-left-usable.branch [
+          | inl way ↦ grind only (way.part-is, way.if-left-usable.is)
+          | inr way ↦ grind only (way.part-is, way.part.is, way.if-left-usable.is)
+        ] in
+    let there = sym known.is_page.ensures.value ∙ known.if-not-is_page.is in
+    let within : reaches layout next (4 + part) ≡ true = grind only known.if-next-size.is in
+    let some : 0 < size = known.loop-left-test.is in
+    let wide : 480 ≤ layout.usable = omega only known.ranges.layout-invariant.sizes in
+    let kept : generics.P-Pages.size known.borrow-page.new ≡ generics.P-Pages.size known.loop-left.pages = ensures.size in
+    let taken : known.index.result.now ≡ take part (drop 4 bytes.now) =
+        known.index.ensures.value ∙ range bytes.now 4 (4 + part) part refl in
+    let added : known.borrow-extend_from_slice.new ≡ known.loop-left.buffer ++ known.index.result.now =
+        grind (auto, known.extend_from_slice.ensures.value) in
+    (kept ∙ before.0, kept ∙ before.1, λ world fits. before.2 world (ensures.earlier world fits), λ world fits.
+        let disk = generics.P-Pages.disk world in
+        let same : bytes.now ≡ disk next = ensures.bytes world bytes fits known.in-Some.is in
+        let was = before.3 world (ensures.earlier world fits) in
+        let step = one_more_page was.0 layout disk size next part known.loop-left.buffer some was.1 wide is_min there within in
+        (step.0, omega only (step.1, known.left.is),
+            was.2 ∙ step.2 ∙ rw (added, taken, known.left.is, known.read_32-next.ensures.value, same) refl))
+
+pub payload-read_overflow-returns-clause-record {𝓁} : payload-read_overflow-returns-clause-record-goal {𝓁}
+payload-read_overflow-returns-clause-record generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.layout.now in
+    let before = known.loop-left.invariant.3 world (rw (← known.end-pages) fits) in
+    let none : known.loop-left.left ≡ 0 = omega only known.loop-left-test.is in
+    before.2 ∙ rw (none, no_more_pages before.0 layout disk known.loop-left.next, append-nil, known.end-buffer) refl
+
+pub payload-read-returns-then-local-size-clause-record {𝓁} : payload-read-returns-then-local-size-clause-record-goal {𝓁}
+payload-read-returns-then-local-size-clause-record generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.layout.now in
+    let cell = known.args.cell.now in
+    let bytes = known.in-Some.field-0 in
+    let earlier = known.read_overflow.ensures.earlier world fits in
+    let same : bytes.now ≡ disk known.args.number = known.page-bytes.ensures.bytes world bytes earlier known.in-Some.is in
+    let short : ltb (layout.page_size * layout.count) cell.size ≡ false = grind only known.if-size-page_size.is in
+    let taken : known.index.result.now ≡ take cell.local (drop cell.start bytes.now) =
+        known.index.ensures.value ∙ range bytes.now cell.start known.end.result cell.local known.end.is in
+    let added : known.borrow-extend_from_slice.new ≡ known.borrow-clear.new ++ known.index.result.now =
+        grind (auto, known.extend_from_slice.ensures.value) in
+    let start : known.borrow-extend_from_slice.new ≡ take cell.local (drop cell.start (disk known.args.number)) =
+        rw (added, known.clear.ensures.empties, taken, same) refl in
+    let first : known.read_32-first.result ≡ number_at 4 (cell.start + cell.local) (disk known.args.number) =
+        rw (known.read_32-first.ensures.value, known.end.is, same) refl in
+    let whole : append known.borrow-extend_from_slice.new
+                (overflow (cell.size - cell.local) layout disk (cell.size - cell.local) known.read_32-first.result)
+            ≡ record_of layout disk (disk known.args.number) cell =
+        rw (short, start, first) refl in
+    subst (λ it. Reads it known.read_overflow.result known.args.buffer.new) whole
+        (known.read_overflow.ensures.record world fits)
+
+pub payload-read-returns-clause-record {𝓁} : payload-read-returns-clause-record-goal {𝓁}
+payload-read-returns-clause-record generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let layout = known.args.layout.now in
+    let cell = known.args.cell.now in
+    let bytes = known.in-Some.field-0 in
+    let same : bytes.now ≡ disk known.args.number =
+        known.page-bytes.ensures.bytes world bytes (rw (← known.end-pages) fits) known.in-Some.is in
+    let short : ltb (layout.page_size * layout.count) cell.size ≡ false = grind only known.if-size-page_size.is in
+    let taken : known.index.result.now ≡ take cell.local (drop cell.start bytes.now) =
+        known.index.ensures.value ∙ range bytes.now cell.start known.end.result cell.local known.end.is in
+    let added : known.borrow-extend_from_slice.new ≡ known.borrow-clear.new ++ known.index.result.now =
+        grind (auto, known.extend_from_slice.ensures.value) in
+    let start : known.args.buffer.new ≡ take cell.local (drop cell.start (disk known.args.number)) =
+        rw (known.end-buffer, added, known.clear.ensures.empties, taken, same) refl in
+    let none : cell.size - cell.local ≡ 0 = omega only known.if-local-size.is in
+    rw (short, none, start, append-nil) refl

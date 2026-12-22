@@ -6,7 +6,7 @@
 mod reading;
 mod writing;
 
-pub use reading::read;
+pub use reading::{Values, read, read_to};
 pub use writing::{size, write};
 
 /// One column of a row. Text and blobs are borrowed, and text may be any bytes.

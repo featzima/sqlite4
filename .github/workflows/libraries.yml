@@ -1,0 +1,45 @@
+# Builds the seven libraries that the Dart package has ready for phones, from its C code.
+name: Libraries
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    strategy:
+      matrix:
+        include:
+          - system: android # armv7, arm64, x86 and x86-64
+            runner: ubuntu-latest
+          - system: ios # arm64 for devices, arm64 and x86-64 for simulators
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the NDK
+        if: matrix.system == 'android'
+        env:
+          NDK: 28.2.13676358
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: packages/sqlite4/tool/build.sh "$SYSTEM"
+        env:
+          SYSTEM: ${{ matrix.system }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.system }}
+          path: packages/sqlite4/native/*/*/libsqlite4.*
+          if-no-files-found: error

@@ -1,0 +1,109 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Rows ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batch.crate.needs use
+    impl-Batch-read-loop-database-preserved-goal, impl-Batch-read-returns-then-len-enough-clause-rows-goal,
+    impl-Batch-read-returns-then-not-add_row-clause-rows-goal
+from Rattle.batch.specs use Adds, Has, row_with, values_of
+from Rattle.batch.specs.Lemmas.Values use if_added, if_damaged, row_with-none, values_of-one_more
+from Rattle.batch.types use Batch
+from Rattle.btree.specs use Gives, Rows, row
+from Rattle.btree.types use Row as AtRow, Step
+from Rattle.database.specs use left_in, then_rows
+from Rattle.database.specs.Lemmas.Reading use then_one
+from Rattle.database.types use Row
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Value
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ℤ, ◌<◌, ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.vfs.specs use Fits
+from native.List use length-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The rows and values so far, with one more row.
+one_more : (columns : ℕ) (rows : List Row) (last : Row) (values more : List Value) → values_of columns rows ≡ Some values
+    → row_with columns last.rowid (decode columns last.bytes) ≡ Some more
+    → values_of columns (rows ++ [ last ]) ≡ Some (values ++ more)
+one_more columns rows last values more shown added = values_of-one_more columns rows last ∙ rw (shown, added) refl
+
+-- What was left, by the rows so far and the next one.
+then_next : (rows : List Row) (last : Row) (left before after : Rows) (step : Step) → left ≡ then_rows rows before
+    → Gives before step last.bytes after → step ≡ AtRow last.rowid → left ≡ then_rows rows (row last.rowid last.bytes after)
+then_next rows last left before after step so_far gives is =
+    so_far ∙ ap (then_rows rows) (subst (λ it. Gives before it last.bytes after) is gives)
+
+pub impl-Batch-read-loop-database-preserved {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Batch-read-loop-database-preserved-goal {𝓁}
+impl-Batch-read-loop-database-preserved generics known =
+    let (rows, values, shown, has, earlier, so_far) = known.loop-database.invariant in
+    let last : Row = record { rowid = known.in-Row.field-0; bytes = known.borrow-next.new } in
+    let columns = known.args.columns in
+    let read : Option (List Value) = row_with columns last.rowid (decode columns last.bytes) in
+    let answer = known.add_row.result in
+    let said : Adds read answer (Has known.borrow-add_row.new) values =
+        subst (λ it. Adds (row_with columns last.rowid (decode columns it)) answer (Has known.borrow-add_row.new) values)
+          known.deref.ensures.value (known.add_row.ensures.value values has) in
+    let next : (content : List ℕ) → Fits (generics.F-Logged.file known.borrow-next-2.new.pager.reader.file) content
+            → left_in content known.args.scan.old
+              ≡ then_rows rows (row last.rowid last.bytes (left_in content known.borrow-next-3.new)) =
+        λ content fits.
+          then_next rows last (left_in content known.args.scan.old) (left_in content known.loop-database.scan)
+            (left_in content known.borrow-next-3.new) known.next.result (so_far content (known.next.ensures.earlier content fits))
+            (known.next.ensures.rows content fits) known.in-Row.is in
+    let (more, is_more, now) = if_added read answer (Has known.borrow-add_row.new) values said known.if-not-add_row.is in
+    (rows ++ [ last ], values ++ more, one_more columns rows last values more shown is_more, now,
+      λ content fits. earlier content (known.next.ensures.earlier content fits),
+      λ content fits. next content fits ∙ sym (then_one rows last (left_in content known.borrow-next-3.new)))
+
+pub impl-Batch-read-returns-then-len-enough-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Batch-read-returns-then-len-enough-clause-rows-goal {𝓁}
+impl-Batch-read-returns-then-len-enough-clause-rows generics known =
+    let (rows, values, shown, has, earlier, so_far) = known.loop-database.invariant in
+    let last : Row = record { rowid = known.in-Row.field-0; bytes = known.borrow-next.new } in
+    let columns = known.args.columns in
+    let read : Option (List Value) = row_with columns last.rowid (decode columns last.bytes) in
+    let answer = known.add_row.result in
+    let said : Adds read answer (Has known.borrow-add_row.new) values =
+        subst (λ it. Adds (row_with columns last.rowid (decode columns it)) answer (Has known.borrow-add_row.new) values)
+          known.deref.ensures.value (known.add_row.ensures.value values has) in
+    let next : (content : List ℕ) → Fits (generics.F-Logged.file known.borrow-next-2.new.pager.reader.file) content
+            → left_in content known.args.scan.old
+              ≡ then_rows rows (row last.rowid last.bytes (left_in content known.borrow-next-3.new)) =
+        λ content fits.
+          then_next rows last (left_in content known.args.scan.old) (left_in content known.loop-database.scan)
+            (left_in content known.borrow-next-3.new) known.next.result (so_far content (known.next.ensures.earlier content fits))
+            (known.next.ensures.rows content fits) known.in-Row.is in
+    let (more, is_more, now) = if_added read answer (Has known.borrow-add_row.new) values said known.if-not-add_row.is in
+    (rows ++ [ last ], values ++ more, one_more columns rows last values more shown is_more,
+      subst (λ it. Has it (values ++ more)) (sym known.end-self) now,
+      λ content fits.
+        (omega only (length-append rows [ last ]),
+         next content (rw known.end-database at fits) ∙ sym (then_one rows last (left_in content known.borrow-next-3.new))
+           ∙ ap (λ it. then_rows (rows ++ [ last ]) (left_in content it)) (sym known.end-scan)))
+
+pub impl-Batch-read-returns-then-not-add_row-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Batch-read-returns-then-not-add_row-clause-rows-goal {𝓁}
+impl-Batch-read-returns-then-not-add_row-clause-rows generics known =
+    let (rows, values, shown, has, earlier, so_far) = known.loop-database.invariant in
+    let last : Row = record { rowid = known.in-Row.field-0; bytes = known.borrow-next.new } in
+    let columns = known.args.columns in
+    let read : Option (List Value) = row_with columns last.rowid (decode columns last.bytes) in
+    let answer = known.add_row.result in
+    let said : Adds read answer (Has known.borrow-add_row.new) values =
+        subst (λ it. Adds (row_with columns last.rowid (decode columns it)) answer (Has known.borrow-add_row.new) values)
+          known.deref.ensures.value (known.add_row.ensures.value values has) in
+    let next : (content : List ℕ) → Fits (generics.F-Logged.file known.borrow-next-2.new.pager.reader.file) content
+            → left_in content known.args.scan.old
+              ≡ then_rows rows (row last.rowid last.bytes (left_in content known.borrow-next-3.new)) =
+        λ content fits.
+          then_next rows last (left_in content known.args.scan.old) (left_in content known.loop-database.scan)
+            (left_in content known.borrow-next-3.new) known.next.result (so_far content (known.next.ensures.earlier content fits))
+            (known.next.ensures.rows content fits) known.in-Row.is in
+    let (none, now) = if_damaged read answer (Has known.borrow-add_row.new) values said known.if-not-add_row.is in
+    (rows, values, shown, subst (λ it. Has it values) (sym known.end-self) now,
+      λ content fits.
+        inr (last,
+          next content (rw known.end-database at fits)
+            ∙ ap (λ it. then_rows rows (row last.rowid last.bytes (left_in content it))) (sym known.end-scan),
+          row_with-none columns last.rowid (decode columns last.bytes) none))

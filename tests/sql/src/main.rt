@@ -1,0 +1,90 @@
+//! sql tokens FILE...: splits texts into tokens. A file has one text after the other, with a zero byte behind each.
+//!
+//! sqlite.c, beside this folder, has the same command. What a CREATE TABLE says is compared through the C library.
+
+#![dialect(Rust)]
+
+use sql_parse::token::{Kind, token};
+use std::io::Write;
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    assert!(arguments.next().unwrap_or_default() == "tokens", "no such command");
+    let mut out = Vec::new();
+    for file in arguments {
+        let texts = std::fs::read(&file).unwrap();
+        let mut start = 0;
+        while start < texts.len() {
+            start = tokens(&texts, start, &mut out);
+            if out.len() > 1 << 16 {
+                std::io::stdout().write_all(&out).unwrap();
+                out.clear();
+            }
+        }
+    }
+    std::io::stdout().write_all(&out).unwrap();
+}
+
+/// Prints a letter for each token of a text, and how long the token is. Gives the place behind the text.
+fn tokens(texts: &[u8], start: usize, out: &mut Vec<u8>) -> usize
+    requires { start ≤ length texts.now }
+{
+    let mut place = start;
+    loop {
+        let (kind, end) = token(texts, place);
+        if let Kind::End = kind {
+            out.push(b'\n');
+            return end + 1;
+        }
+        out.push(letter(kind));
+        number(end - place, out);
+        place = end;
+    }
+}
+
+fn number(value: usize, out: &mut Vec<u8>) {
+    if value >= 10 {
+        number(value / 10, out);
+    }
+    out.push(b'0' + (value % 10) as u8);
+}
+
+fn letter(kind: Kind) -> u8 {
+    match kind {
+        Kind::End => b'0',
+        Kind::Space => b's',
+        Kind::Comment => b'c',
+        Kind::Word => b'w',
+        Kind::Quoted => b'q',
+        Kind::Text => b't',
+        Kind::Blob => b'b',
+        Kind::Integer => b'i',
+        Kind::Float => b'f',
+        Kind::Grouped => b'g',
+        Kind::Variable => b'v',
+        Kind::Minus => b'-',
+        Kind::Arrow => b'a',
+        Kind::Open => b'(',
+        Kind::Close => b')',
+        Kind::Semicolon => b';',
+        Kind::Plus => b'+',
+        Kind::Star => b'*',
+        Kind::Slash => b'/',
+        Kind::Percent => b'%',
+        Kind::Equal => b'=',
+        Kind::NotEqual => b'!',
+        Kind::Less => b'<',
+        Kind::LessEqual => b'l',
+        Kind::ShiftLeft => b'L',
+        Kind::Greater => b'>',
+        Kind::GreaterEqual => b'G',
+        Kind::ShiftRight => b'R',
+        Kind::BitOr => b'|',
+        Kind::Concat => b'C',
+        Kind::BitAnd => b'&',
+        Kind::BitNot => b'~',
+        Kind::Comma => b',',
+        Kind::Dot => b'.',
+        Kind::Unknown => b'?',
+    }
+}

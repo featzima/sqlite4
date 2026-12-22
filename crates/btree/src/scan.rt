@@ -1,0 +1,162 @@
+//! Goes through a table's rows.
+
+use crate::payload::read;
+use crate::{Pages, Place, Step, is_page};
+use page::Layout;
+
+ghost { from Rattle.page.specs use node as node_of };
+
+/// SQLite takes a tree with more levels than this to be damaged.
+const LEVELS: usize = 20;
+
+/// What is left of a table.
+#[derive(Drop)]
+pub struct Scan {
+    layout: Layout,
+    root: u32,
+    has_begun: bool,
+    places: Vec<Place>,
+    ghost sound: { (length places ≤ 20) × specs.AreSound places },
+    ghost fresh: { has_begun ≡ false → places ≡ [] },
+}
+
+impl Scan {
+    pub fn new(layout: Layout, root: u32) -> Scan
+        ensures layout { result.layout ≡ layout }
+        ensures rows {
+            (disk : ℕ → List ℕ) → specs.left result.layout disk result.root result.has_begun result.places ≡ specs.table layout disk root
+        }
+    {
+        Scan { layout, root, has_begun: false, places: Vec::new() }
+    }
+
+    #[inline]
+    pub fn page_size(&self) -> usize
+        ensures { result ≡ self.now.layout.page_size }
+    {
+        self.layout.page_size
+    }
+
+    /// Goes down to a page, or says why it can't.
+    fn enter<P: Pages>(&mut self, pages: &mut P, number: u32, is_root: bool) -> Option<Step>
+        requires begun { self.old.has_begun ≡ true }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { (self.new.layout ≡ self.old.layout) × (self.new.root ≡ self.old.root) × (self.new.has_begun ≡ true) }
+        ensures places {
+            elim result [
+              | None ↦ (length self.old.places < 20) × (0 < number)
+                  × (self.new.places ≡ self.old.places ++ [ record { number = number; next = 0 } ])
+              | Some _ ↦ self.new.places ≡ self.old.places
+            ]
+        }
+        ensures rows {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.Enters self.old.layout (P-Pages.disk world) (20 - length self.old.places) is_root number result
+        }
+    {
+        if self.places.len() >= LEVELS || !is_page(&self.layout, number) {
+            return Some(Step::Damaged);
+        }
+        let Some(bytes) = pages.page(number) else {
+            return Some(Step::Failed);
+        };
+        let Some(node) = page::node(&self.layout, number, bytes) else {
+            return Some(Step::Damaged);
+        };
+        // Only a root may have no cells: that of an empty table, or the first page while it has a single child.
+        if node.count == 0 && !(is_root && (node.is_leaf || number == 1)) {
+            return Some(Step::Damaged);
+        }
+        self.places.push(Place { number, next: 0 });
+        None
+    }
+
+    /// Goes on by one row, or to another page if there is none left on this one. Then it gives no step.
+    #[inline]
+    fn go_on<P: Pages>(&mut self, pages: &mut P, buffer: &mut Vec<u8>) -> Option<Step>
+        requires begun { self.old.has_begun ≡ true }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { (self.new.layout ≡ self.old.layout) × (self.new.has_begun ≡ true) }
+        ensures less { result ≡ None → specs.work 20 self.new.places < specs.work 20 self.old.places }
+        ensures rows {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.GoesOn (specs.pending 20 self.old.layout (P-Pages.disk world) self.old.places specs.whole) result buffer.new
+                (specs.pending 20 self.old.layout (P-Pages.disk world) self.new.places specs.whole)
+        }
+    {
+        let depth = self.places.len();
+        if depth == 0 {
+            return Some(Step::End);
+        }
+        let place = self.places[depth - 1];
+        prove! { specs.IsLast (take (depth - 1) args.self.old.places) self.old.places place };
+        let Some(bytes) = pages.page(place.number) else {
+            return Some(Step::Failed);
+        };
+        let Some(node) = page::node(&self.layout, place.number, bytes) else {
+            return Some(Step::Damaged);
+        };
+        prove! {
+            (world : P-Pages.World) → P-Pages.fits pages.old world
+            → (bytes.now ≡ P-Pages.disk world place.number)
+                × (node_of self.old.layout place.number (P-Pages.disk world place.number) ≡ Some node)
+        };
+        let end = if node.is_leaf { node.count } else { node.count + 1 };
+        if place.next >= end {
+            self.places.truncate(depth - 1);
+            return None;
+        }
+        self.places[depth - 1] = Place { number: place.number, next: place.next + 1 };
+        prove! {
+            specs.IsLast (take (depth - 1) args.self.old.places) self.old.places
+                (record { number = place.number; next = place.next + 1 })
+        };
+        if !node.is_leaf {
+            let child = page::child(&self.layout, &node, bytes, place.next);
+            return self.enter(pages, child, false);
+        }
+        let start = page::pointer(&self.layout, &node, bytes, place.next);
+        let Some(cell) = page::cell(&self.layout, bytes, start) else {
+            return Some(Step::Damaged);
+        };
+        if let Some(end) = read(&self.layout, pages, place.number, &cell, buffer) {
+            return Some(end);
+        }
+        Some(Step::Row(cell.rowid))
+    }
+
+    /// Gives the next row, and puts its record in place of what the buffer had.
+    pub fn next<P: Pages>(&mut self, pages: &mut P, buffer: &mut Vec<u8>) -> Step
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures layout { self.new.layout ≡ self.old.layout }
+        ensures rows {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.Gives (specs.left self.old.layout (P-Pages.disk world) self.old.root self.old.has_begun self.old.places) result
+                buffer.new (specs.left self.new.layout (P-Pages.disk world) self.new.root self.new.has_begun self.new.places)
+        }
+    {
+        if !self.has_begun {
+            self.has_begun = true;
+            if self.layout.count == 0 && self.root == 1 {
+                return Step::End;
+            }
+            if let Some(end) = self.enter(pages, self.root, true) {
+                return end;
+            }
+        }
+        loop {
+            if let Some(step) = self.go_on(pages, buffer) {
+                if matches!(step, Step::Damaged | Step::Failed) {
+                    self.places.clear();
+                }
+                return step;
+            }
+        }
+    }
+}

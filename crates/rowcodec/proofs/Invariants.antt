@@ -7,14 +7,19 @@ from Rattle.rowcodec.crate.given use
     reading-read_columns-given, writing-size-given, writing-write_contents-given, writing-write_types-given
 from Rattle.rowcodec.specs use columns, contents, longest, types
 from Rattle.rowcodec.specs.Lemmas.Columns use behind
-from RattleGenerated.Prelude use length, ◌≡◌
+from Rattle.rowcodec.types use Value
+from RattleGenerated.Prelude use List, length, ◌++◌, ◌≡◌
 
--- The columns in `row`, and then those that are left, are the whole answer.
-abbrev pub reading-read_columns {𝓁} : reading-read_columns-given {𝓁, _}
-reading-read_columns = record {
+-- The columns that were added, and then those that are left, are the whole answer.
+abbrev pub reading-read_columns {𝓁} : (g : _) → reading-read_columns-given {𝓁, _} g
+reading-read_columns g = record {
   loop-left = λ now.
-    columns now.args.wanted now.args.header.now now.args.contents.now
-    ≡ behind now.row.old (columns now.left now.header.now now.contents.now);
+    (now.left ≤ now.args.wanted)
+    × ((old : List Value) → g.V-Values.has now.args.row.old old →
+      (added : List Value) × g.V-Values.has now.row.old (old ++ added)
+      × (length added + now.left ≡ now.args.wanted)
+      × (columns now.args.wanted now.args.header.now now.args.contents.now
+         ≡ behind added (columns now.left now.header.now now.contents.now)));
   loop-left-measure = λ now. now.left;
 }
 

@@ -1,0 +1,169 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Each loop goes on through the text, and never behind its end. What is left of it says that the loop ends.
+
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
+from Rattle.sql_parse.crate.given use
+    table-impl-Reader-a-column-given, table-impl-Reader-a-declared-given, table-impl-Reader-a-default-given,
+    table-impl-Reader-a-names-given, table-impl-Reader-a-skip-given, table-impl-Reader-a-table_constraints-given,
+    table-is_same-given, table-part-given, table-read-given, table-place_of-given, table-settle-given,
+    table-unquoted-given,
+    token-blob-given, token-bracketed-given, token-comment-given, token-digits-given, token-hex_digits-given,
+    token-line-given, token-name-given, token-plain_digits-given, token-quoted-given, token-spaces-given,
+    token-variable-given
+from RattleGenerated.Prelude use length, ⊤, ◌≡◌, ◌⊎◌
+
+abbrev pub token-spaces {𝓁} : token-spaces-given {𝓁, _}
+token-spaces = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-line {𝓁} : token-line-given {𝓁, _}
+token-line = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-quoted {𝓁} : token-quoted-given {𝓁, _}
+token-quoted = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-bracketed {𝓁} : token-bracketed-given {𝓁, _}
+token-bracketed = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-name {𝓁} : token-name-given {𝓁, _}
+token-name = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-plain_digits {𝓁} : token-plain_digits-given {𝓁, _}
+token-plain_digits = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-digits {𝓁} : token-digits-given {𝓁, _}
+token-digits = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-hex_digits {𝓁} : token-hex_digits-given {𝓁, _}
+token-hex_digits = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-comment {𝓁} : token-comment-given {𝓁, _}
+token-comment = record {
+  loop-last = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-last-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-blob {𝓁} : token-blob-given {𝓁, _}
+token-blob = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+  loop-sql-2 = λ now. (now.args.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-2-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub token-variable {𝓁} : token-variable-given {𝓁, _}
+token-variable = record {
+  loop-sql = λ now. (now.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.end;
+  loop-sql-2 = λ now. (now.args.start ≤ now.end) × (now.end ≤ length now.sql.now);
+  loop-sql-2-measure = λ now. length now.sql - now.end;
+}
+
+abbrev pub table-is_same {𝓁} : table-is_same-given {𝓁, _}
+table-is_same = record {
+  loop-place = λ now. now.place ≤ length now.one.now;
+  loop-place-measure = λ now. length now.one - now.place;
+}
+
+abbrev pub table-part {𝓁} : table-part-given {𝓁, _}
+table-part = record {
+  loop-sql = λ now. (now.place ≤ now.start) × (now.start ≤ length now.sql.now);
+  loop-sql-measure = λ now. length now.sql - now.start;
+}
+
+abbrev pub table-impl-Reader-a-skip {𝓁} : table-impl-Reader-a-skip-given {𝓁, _}
+table-impl-Reader-a-skip = record {
+  loop-self = λ now.
+    (now.self.old.sql ≡ now.args.self.old.sql)
+    × ((now.self.old ≡ now.args.self.old) ⊎ (now.args.self.old.part.start < now.self.old.part.start));
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub table-impl-Reader-a-declared {𝓁} : table-impl-Reader-a-declared-given {𝓁, _}
+table-impl-Reader-a-declared = record {
+  loop-self = λ now.
+    (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start)
+    × (now.start ≤ now.end) × (now.end ≤ length now.self.old.sql.now)
+    × (now.start ≤ now.second) × (now.second ≤ length now.self.old.sql.now)
+    × (now.start ≤ now.third) × (now.third ≤ length now.self.old.sql.now);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub table-impl-Reader-a-column {𝓁} : table-impl-Reader-a-column-given {𝓁, _}
+table-impl-Reader-a-column = record {
+  loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub table-impl-Reader-a-default {𝓁} : table-impl-Reader-a-default-given {𝓁, _}
+table-impl-Reader-a-default = record {
+  loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+  loop-groups = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-groups-measure = λ now. now.groups;
+}
+
+abbrev pub table-impl-Reader-a-table_constraints {𝓁} : table-impl-Reader-a-table_constraints-given {𝓁, _}
+table-impl-Reader-a-table_constraints = record {
+  loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub table-impl-Reader-a-names {𝓁} : table-impl-Reader-a-names-given {𝓁, _}
+table-impl-Reader-a-names = record {
+  loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub table-read {𝓁} : table-read-given {𝓁, _}
+table-read = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.key - now.place;
+  loop-reader = λ _. ⊤;
+  loop-reader-measure = λ now. length now.reader.sql.now - now.reader.part.start;
+  loop-reader-2 = λ _. ⊤;
+  loop-reader-2-measure = λ now. length now.reader.sql.now - now.reader.part.start;
+}
+
+abbrev pub table-settle {𝓁} : table-settle-given {𝓁, _}
+table-settle = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.table.columns - now.place;
+}
+
+abbrev pub table-place_of {𝓁} : table-place_of-given {𝓁, _}
+table-place_of = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.columns - now.place;
+}
+
+abbrev pub table-unquoted {𝓁} : table-unquoted-given {𝓁, _}
+table-unquoted = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.text - now.place;
+}

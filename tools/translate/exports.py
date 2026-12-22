@@ -28,10 +28,10 @@ def prototypes(header):
     text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", header.read_text(), flags=re.S)
     text = re.sub(r"^\s*#.*$", "", text, flags=re.M)
     prefix = header.stem + "_"
+    text = re.sub(rf"\b{prefix.upper()}NULLABLE\b", " ", text)
     for result, name, words in re.findall(rf"\b{prefix.upper()}API\s+([^();]*?)\b{prefix}(\w+)\(([^)]*)\)\s*;", text):
         parameters = []
         for word in words.split(","):
-            word = re.sub(rf"\b{prefix.upper()}NULLABLE\b", " ", word)
             if word.strip() != "void":
                 kind, own = re.fullmatch(r"\s*(.*?)(\w+)\s*", word, flags=re.S).groups()
                 parameters.append((" ".join(kind.split()), own))
@@ -86,12 +86,12 @@ def wrapper(unit, crate, result, c_name, name, parameters):
             own, size = take(POINTER), take("u64")
             if size != "size" and not size.endswith("_size"):  # Two numbers in the wrong order look the same.
                 raise Mismatch(f"the size of `{own}` is called `{size}`")
-            given_here = [f'rt_bytes((ptr){own}, {size}, "{c_name}: `{own}` is NULL")', size]
+            given_here = [f'rt_bytes(PTR({own}), {size}, "{c_name}: `{own}` is NULL")', size]
         elif kinds == [POINTER]:
             own = take(POINTER)
-            given_here = [f'rt_given((ptr){own}, "{c_name}: `{own}` is NULL")']
+            given_here = [f'rt_given(PTR({own}), "{c_name}: `{own}` is NULL")']
         elif kinds == [OPTIONAL]:
-            given_here = [f"(ptr){take(POINTER)}"]
+            given_here = [f"PTR({take(POINTER)})"]
         elif len(kinds) == 1:
             given_here = [take(kinds[0])]
         else:
@@ -113,13 +113,13 @@ def wrapper(unit, crate, result, c_name, name, parameters):
         lines.append(f"  {call};")
     elif kinds == [POINTER, "u64"]:
         expected, size = POINTER, take(POINTER)
-        lines += [f"  {unit.c_type(gives)} r = {call};", f"  u64 count = LOAD(u64, r.b + {found[1][0]});",
-                  f'  *(size_t *)rt_given((ptr){size}, "{c_name}: `{size}` is NULL") = count;',
-                  f'  return ({result})(count ? LOAD(ptr, r.b + {found[0][0]}) : (ptr)"");']
+        lines += [f"  {unit.c_type(gives)} rt_back = {call};", f"  u64 rt_count = LOAD(u64, rt_back.b + {found[1][0]});",
+                  f'  *(size_t *)REAL(rt_given(PTR({size}), "{c_name}: `{size}` is NULL")) = (size_t)rt_count;',
+                  f'  return ({result})REAL(rt_count ? LOAD(ptr, rt_back.b + {found[0][0]}) : PTR(rt_nothing));']
     elif len(kinds) == 1:
         expected = POINTER if "pointer" in kinds[0] else kinds[0]
         value = call if gives[0] == "scalar" else f"LOAD(ptr, ({{ {unit.c_type(gives)} r = {call}; r; }}).b)"
-        lines.append(f"  return {f'({result}){value}' if expected == POINTER else value};")
+        lines.append(f"  return {f'({result})REAL({value})' if expected == POINTER else value};")
     else:
         raise Mismatch("its result has no form in C")
     if left:

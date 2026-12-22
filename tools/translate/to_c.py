@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""to_c.py PROGRAM.mir OUTPUT.c [--uses] [--exports HEADER]: translates proven MIR to C, for any processor.
+"""to_c.py PROGRAM.mir OUTPUT.c [--uses] [--exports HEADER]: translates proven MIR to C, for any little-endian processor.
 
 PROGRAM.mir comes from tools/proven_mir.py, so it is what the prover verified. The meaning of each construct is in
 rattle/logic/semantics: language/src/Operators.antt for operators, language/src/Layout for bytes, and
@@ -21,7 +21,8 @@ C_NAMES = {"unit": "empty", "bool": "bool", "raw": "ptr", "nonnull": "ptr", "f32
 C_NAMES |= {"maybe_nan_f32": "float", "maybe_nan_f64": "double"}
 COMPARISONS = {"eq": "==", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 ORDERS = {"acquire_release": ("ACQUIRE", "RELEASE", "ACQ_REL"), "seq_cst": ("SEQ_CST",) * 3}
-SYSTEM_CALLS = {"read", "write", "report", "clock_gettime", "nanosleep"}  # what runtime.h has
+SYSTEM_CALLS = {  # what runtime.h has
+    "read", "write", "report", "clock_gettime", "nanosleep", "openat", "close", "pread64", "fstat", "readlink"}
 TYPES = {"unit", "bool", "usize", "isize", "raw", "nonnull", "int", "float", "maybe_nan", "term"}
 
 
@@ -180,7 +181,7 @@ class Function:
         kind, source, *index = argument
         if kind != "table_part":
             raise Unsupported(f"{kind} here")
-        return f"((const u64 *){self.operand(source)[0]} + {2 * index[0]})"
+        return f"((const u64 *)REAL({self.operand(source)[0]}) + {2 * index[0]})"
 
     def witness(self, argument):
         """An expression for a witness's table."""
@@ -212,7 +213,7 @@ class Function:
         else:
             raise Unsupported(f"a call by {reference[0]}")
         types = ", ".join(self.c(ty) for _, ty in values) or "void"
-        return f"(({self.c(result)} (*)({types})){pointer})({words})"
+        return f"(({self.c(result)} (*)({types}))REAL({pointer}))({words})"
 
     # ---- Rvalues
 
@@ -378,7 +379,7 @@ class Function:
         name = self.callee(reference)
         if not name:
             raise Unsupported(f"a pointer to a function by {reference[0]}")
-        return f"((ptr){name})"
+        return f"PTR({name})"
 
     def _table_pointer(self, operand, index):
         return self.unit.table(self.types.lookup(self.values, index))
@@ -436,17 +437,17 @@ class Function:
         read, write, both = ORDERS[order[0]]
         name = self.c(self.type(ty))
         if kind == "atomic_load":
-            return f"__atomic_load_n((const {name} *){words[0]}, __ATOMIC_{read})"
+            return f"__atomic_load_n((SHARED({name}))REAL({words[0]}), __ATOMIC_{read})"
         if kind == "atomic_store":
-            return f"(__atomic_store_n(({name} *){words[0]}, {words[1]}, __ATOMIC_{write}), (empty){{}})"
+            return f"(__atomic_store_n((SHARED({name}))REAL({words[0]}), {words[1]}, __ATOMIC_{write}), (empty){{}})"
         if kind == "swap":
-            return f"__atomic_exchange_n(({name} *){words[0]}, {words[1]}, __ATOMIC_{both})"
+            return f"__atomic_exchange_n((SHARED({name}))REAL({words[0]}), {words[1]}, __ATOMIC_{both})"
         if kind == "compare_exchange":
             return f"COMPARE_EXCHANGE({name}, {', '.join(words)}, __ATOMIC_{both}, __ATOMIC_{read})"
         change = {"add": "add", "sub": "sub", "bit_and": "and", "bit_or": "or", "bit_xor": "xor", "bit_nand": "nand"}
         if operator[0] not in change or name == "ptr" or name == "bool":
             raise Unsupported(f"an atomic {operator[0]} of {name}")
-        return f"__atomic_fetch_{change[operator[0]]}(({name} *){words[0]}, {words[1]}, __ATOMIC_{both})"
+        return f"__atomic_fetch_{change[operator[0]]}((SHARED({name}))REAL({words[0]}), {words[1]}, __ATOMIC_{both})"
 
     # ---- Values with parts, which are written byte by byte into a fresh variable
 
@@ -632,7 +633,7 @@ class Function:
         self.add("{")
         self.depth += 1
         self.add(f"_Alignas({layout.align}) u8 {name}[{max(1, layout.size)}];")
-        self.add(f"v{target} = {name};")
+        self.add(f"v{target} = PTR({name});")
         self.run(body)
         self.depth -= 1
         self.add("}")
@@ -710,6 +711,12 @@ class Function:
 
     def do_unreachable(self):
         self.add("UNREACHABLE();")
+
+
+def as_word(value):
+    """A pointer or a number among the bytes of a constant. For C a pointer of 32 bits is no constant once it is an address
+    of 64 bits, so there it stays a pointer."""
+    return f"WORD({value[4:-1] if value.startswith('PTR(') else value})"
 
 
 class Unit:
@@ -798,7 +805,7 @@ class Unit:
             layout = self.types.layout(self.types.type(self.types.add_terms([], terms), ty))
             name = self.thread_locals[item] = "t_" + self.unique(self.program.names[item])
             self.prototypes.append(f"static _Thread_local _Alignas({layout.align}) u8 {name}[{max(1, layout.size)}];")
-        return f"((ptr){self.thread_locals[item]})"
+        return f"PTR({self.thread_locals[item]})"
 
     def static(self, number):
         if number not in self.statics:
@@ -806,7 +813,7 @@ class Unit:
             if found is None:
                 if number != 2001:
                     raise Unsupported(f"the static {number}, which nothing defines")
-                return "((ptr)rt_inputs)"
+                return "PTR(rt_inputs)"
             _, terms, ty, initial, is_writable = found
             name = self.statics[number] = f"g_{len(self.statics)}"
             values = self.types.add_terms([], terms)
@@ -814,7 +821,7 @@ class Unit:
             image, pointers = bytearray(layout.size), {}
             self.encode(values, initial, image, pointers, 0)
             self.emit(name, layout, image, pointers, is_writable)
-        return f"((ptr)&{self.statics[number]})"
+        return f"PTR(&{self.statics[number]})"
 
     def table(self, witness):
         """A witness as a value: two words for each of its parts, and then its methods."""
@@ -836,10 +843,10 @@ class Unit:
                 count = self.program.item(function)[0][0]
                 arguments = tuple(self.types.lookup(values, index) for index in own)
                 methods.append(self.function(function, arguments) if len(arguments) == count else "0")
-            entries = ", ".join(f"(const void *){word}" for word in words + methods)
-            shape = f"{{ u64 parts; const void *words[{len(words) + len(methods)}]; }}"
+            entries = ", ".join(map(as_word, words + methods))
+            shape = f"{{ u64 parts; word words[{len(words) + len(methods)}]; }}"
             self.define(name, "const ", f"s_{name} {shape}", f"{{ {len(words)}, {{ {entries} }} }}")
-        return f"((ptr)&{self.tables[witness]}.words)"
+        return f"PTR(&{self.tables[witness]}.words)"
 
     def emit(self, name, layout, image, pointers, is_writable):
         """Defines bytes that have pointers among them."""
@@ -854,8 +861,8 @@ class Unit:
 
         for offset in sorted(pointers):
             flush(offset)
-            fields.append(f"const void *p{offset};")
-            values.append(f"(const void *){pointers[offset]}")
+            fields.append(f"word p{offset};")
+            values.append(as_word(pointers[offset]))
             at = offset + 8
         flush(len(image))
         if not fields:

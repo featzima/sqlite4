@@ -1,0 +1,193 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.std.specs.Lemmas.Fs use may_now
+from Rattle.std.specs.System.Fs.Clauses use OpenFile
+from Rattle.std.specs.System.Fs.Status use status_in
+from Rattle.vfs.crate.needs use
+    impl-Reader-F-fill-invariant_of-self-goal, impl-Reader-F-fill-invariant_of-self-then-not-eq-goal,
+    impl-Reader-F-fill-loop-done-preserved-goal, impl-Reader-F-fill-read_at-requires-goal,
+    impl-Reader-F-fill-returns-clause-bytes-goal, impl-Reader-F-fill-returns-in_0-clause-bytes-goal,
+    impl-Reader-F-fill-returns-in_0-clause-earlier-goal, impl-Reader-F-fill-returns-then-not-eq-clause-earlier-goal,
+    impl-Reader-F-size-invariant_of-self-goal, impl-Reader-F-size-metadata-requires-goal,
+    impl-Reader-F-size-returns-clause-earlier-goal, impl-Reader-F-size-returns-clause-size-goal
+from Rattle.vfs.specs use IsReading
+from Rattle.vfs.specs.Lemmas.Reading use
+    counted, described, length-done, may_after, one_more, read_all, read_ends, read_on, same_or_equal, take-first
+from RattleGenerated.Prelude use List, [], drop, inl, inr, length, refl, take, ℕ, ◌++◌, ◌≡◌
+from native.List use get_or, length-drop, replicate
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- `size`
+
+pub impl-Reader-F-size-metadata-requires {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-size-metadata-requires-goal {𝓁}
+impl-Reader-F-size-metadata-requires generics known =
+    let old = generics.F-Logged.file known.args.self.old.file in
+    may_now generics.F-Logged.allows old.session (IsReading old.descriptor) known.ranges.self-invariant.may
+      (λ _ is. inl is)
+
+pub impl-Reader-F-size-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-size-invariant_of-self-goal {𝓁}
+impl-Reader-F-size-invariant_of-self generics known =
+    let (call, is, made, _) = known.metadata.ensures.value in
+    record {
+      may = may_after generics.F-Logged.allows (generics.F-Logged.file known.args.self.old.file)
+          (generics.F-Logged.file known.borrow-metadata.new) call made (inl is) known.ranges.self-invariant.may;
+    }
+
+pub impl-Reader-F-size-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-size-returns-clause-earlier-goal {𝓁}
+impl-Reader-F-size-returns-clause-earlier generics known content fits =
+    let (call, _, made, _) = known.metadata.ensures.value in
+    (one_more (generics.F-Logged.file known.args.self.old.file) (generics.F-Logged.file known.borrow-metadata.new)
+      call content made (rw known.end-self at fits)).0
+
+pub impl-Reader-F-size-returns-clause-size {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-size-returns-clause-size-goal {𝓁}
+impl-Reader-F-size-returns-clause-size generics known content size fits is_size =
+    let (call, is, made, answers) = known.metadata.ensures.value in
+    elim known.match-metadata.branch [
+      | inl way ↦
+        let agrees = (one_more (generics.F-Logged.file known.args.self.old.file)
+              (generics.F-Logged.file known.borrow-metadata.new) call content made (rw known.end-self at fits)).1 in
+        let ((code, has), about) = described (status_in call) call.result way.in-Ok.field-0
+              (sym answers ∙ way.in-Ok.is) in
+        let same : size ≡ way.len.result = grind_qf only (is_size, way.value-2-is) in
+        same ∙ way.len.ensures.value ∙ ap (λ it. it.size) (sym about) ∙ agrees.size code is has
+      | inr way ↦ absurd (grind_qf only (is_size, way.value-2-is))
+    ]
+
+-- ---- `fill`
+
+pub impl-Reader-F-fill-read_at-requires {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-read_at-requires-goal {𝓁}
+impl-Reader-F-fill-read_at-requires generics known =
+    let old = generics.F-Logged.file known.loop-done.self-file in
+    may_now generics.F-Logged.allows old.session (IsReading old.descriptor) known.loop-done.invariant.0
+      (λ _ is. inr (length known.index.result.old, known.args.offset + known.loop-done.done, is))
+
+pub impl-Reader-F-fill-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-invariant_of-self-goal {𝓁}
+impl-Reader-F-fill-invariant_of-self generics known =
+    let did = known.read_at.ensures.value in
+    record {
+      may = may_after generics.F-Logged.allows (generics.F-Logged.file known.loop-done.self-file)
+          (generics.F-Logged.file known.borrow-read_at.new) did.call did.made
+          (inr (length known.index.result.old, known.args.offset + known.loop-done.done, did.is))
+          known.loop-done.invariant.0;
+    }
+
+pub impl-Reader-F-fill-invariant_of-self-then-not-eq {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-invariant_of-self-then-not-eq-goal {𝓁}
+impl-Reader-F-fill-invariant_of-self-then-not-eq generics known =
+    let did = known.read_at.ensures.value in
+    record {
+      may = may_after generics.F-Logged.allows (generics.F-Logged.file known.loop-done.self-file)
+          (generics.F-Logged.file known.borrow-read_at.new) did.call did.made
+          (inr (length known.index.result.old, known.args.offset + known.loop-done.done, did.is))
+          known.loop-done.invariant.0;
+    }
+
+pub impl-Reader-F-fill-returns-in_0-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-returns-in_0-clause-earlier-goal {𝓁}
+impl-Reader-F-fill-returns-in_0-clause-earlier generics known content fits =
+    let did = known.read_at.ensures.value in
+    known.loop-done.invariant.3 content
+      (one_more (generics.F-Logged.file known.loop-done.self-file) (generics.F-Logged.file known.borrow-read_at.new)
+        did.call content did.made (rw known.end-self at fits)).0
+
+pub impl-Reader-F-fill-returns-then-not-eq-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-returns-then-not-eq-clause-earlier-goal {𝓁}
+impl-Reader-F-fill-returns-then-not-eq-clause-earlier generics known content fits =
+    let did = known.read_at.ensures.value in
+    known.loop-done.invariant.3 content
+      (one_more (generics.F-Logged.file known.loop-done.self-file) (generics.F-Logged.file known.borrow-read_at.new)
+        did.call content did.made (rw known.end-self at fits)).0
+
+pub impl-Reader-F-fill-returns-clause-bytes {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-returns-clause-bytes-goal {𝓁}
+impl-Reader-F-fill-returns-clause-bytes generics known content fits _ =
+    let (within, holds) = known.loop-done.invariant.4 content (rw known.end-self at fits) in
+    let buffer = known.loop-done.buffer in
+    let all = read_all content known.args.offset known.loop-done.done buffer holds within
+          (omega (known.loop-done-test.is, known.len.ensures.value)) known.loop-done.invariant.2 in
+    rw (known.end-buffer, sym known.loop-done.invariant.1) all
+
+pub impl-Reader-F-fill-returns-in_0-clause-bytes {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-returns-in_0-clause-bytes-goal {𝓁}
+impl-Reader-F-fill-returns-in_0-clause-bytes generics known content fits _ =
+    let did = known.read_at.ensures.value in
+    let offset = known.args.offset in
+    let done = known.loop-done.done in
+    let buffer = known.loop-done.buffer in
+    let size = length known.args.buffer.old in
+    let (before, agrees) = one_more (generics.F-Logged.file known.loop-done.self-file)
+          (generics.F-Logged.file known.borrow-read_at.new) did.call content did.made (rw known.end-self at fits) in
+    let (within, holds) = known.loop-done.invariant.4 content before in
+    let same_size : length buffer ≡ size = known.loop-done.invariant.1 in
+    let asked : length known.index.result.old ≡ length buffer - done =
+        ap length known.index.ensures.value.0 ∙ length-drop done buffer in
+    let any : 0 < length known.index.result.old =
+        omega (asked, known.loop-done-test.is, known.len.ensures.value) in
+    let count = counted did.call.result known.in-Ok.field-0 (sym did.gives.1 ∙ known.in-Ok.is) in
+    let ends : length content ≤ offset + done =
+        (agrees.bytes (length known.index.result.old) (offset + done) known.in-Ok.field-0 did.is count).2 any
+          known.in_0.is in
+    let written : known.borrow-index.new ≡ take done buffer ++ known.borrow.new =
+        known.index.ensures.value.1 ∙ ap (λ it. take done buffer ++ it) known.end-value in
+    let left : length known.index-in_0.result.old ≡ size - done =
+        ap length known.index-in_0.ensures.value.0 ∙ length-drop done known.borrow-index.new
+        ∙ ap (λ n. n - done) (known.borrow-index.length ∙ same_size) in
+    let zeros : known.index-in_0.result.new ≡ replicate (size - done) 0 =
+        same_or_equal (replicate (length known.index-in_0.result.old) 0) known.index-in_0.result.new
+          known.fill.ensures.value
+        ∙ ap (λ n. replicate n 0) left in
+    known.end-buffer ∙ known.index-in_0.ensures.value.1
+    ∙ ap (λ it. take done it ++ known.index-in_0.result.new) written
+    ∙ ap (λ it. take done (take done buffer ++ known.borrow.new) ++ it) zeros
+    ∙ read_ends content offset done buffer holds within size known.borrow.new ends
+        (omega (known.loop-done.invariant.2, same_size))
+
+pub impl-Reader-F-fill-loop-done-preserved {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Reader-F-fill-loop-done-preserved-goal {𝓁}
+impl-Reader-F-fill-loop-done-preserved generics known =
+    let did = known.read_at.ensures.value in
+    let offset = known.args.offset in
+    let done = known.loop-done.done in
+    let buffer = known.loop-done.buffer in
+    let old = generics.F-Logged.file known.loop-done.self-file in
+    let new = generics.F-Logged.file known.borrow-read_at.new in
+    let asked : length known.index.result.old ≡ length buffer - done =
+        ap length known.index.ensures.value.0 ∙ length-drop done buffer in
+    let written : known.borrow-index.new ≡ take done buffer ++ known.borrow.new =
+        known.index.ensures.value.1 ∙ ap (λ it. take done buffer ++ it) known.end-value in
+    (may_after generics.F-Logged.allows old new did.call did.made
+        (inr (length known.index.result.old, offset + done, did.is)) known.loop-done.invariant.0,
+      known.borrow-index.length ∙ known.loop-done.invariant.1,
+      elim known.match-read_at.branch [
+        | inl way ↦
+          let most = known.read_at.ensures.at_most way.in-Ok.field-0 way.in-Ok.is in
+          omega (way.done-is, way.done.is, most, asked, known.borrow-index.length, known.loop-done.invariant.2)
+        | inr way ↦ omega (way.done-is, known.borrow-index.length, known.loop-done.invariant.2)
+      ],
+      λ content fits. known.loop-done.invariant.3 content (one_more old new did.call content did.made fits).0,
+      λ content fits.
+        let (before, agrees) = one_more old new did.call content did.made fits in
+        let (within, holds) = known.loop-done.invariant.4 content before in
+        elim known.match-read_at.branch [
+          | inl way ↦
+            let count = way.in-Ok.field-0 in
+            let has = counted did.call.result count (sym did.gives.1 ∙ way.in-Ok.is) in
+            let (more, same, _) = agrees.bytes (length known.index.result.old) (offset + done) count did.is has in
+            let now : known.match-read_at.done ≡ done + count = way.done-is ∙ way.done.is in
+            rw (now, written)
+              (read_on content offset done buffer holds within count known.borrow.new
+                (get_or did.call.received 0 []) more same did.gives.0.0.1)
+          | inr way ↦
+            rw (way.done-is, written)
+              (within, take-first done (take done buffer) known.borrow.new
+                  (length-done content offset done buffer holds within) ∙ holds)
+        ])

@@ -1,0 +1,6 @@
+#!/bin/bash
+# Runs the library that is for Android on $ABI processors on Linux, from a program without a dynamic linker. Each run gets
+# a new container, since Android's 32-bit locks only work in processes with a number up to 65535. Without --init the
+# program would be process 1, which `abort` can't end.
+exec docker run --rm --init --interactive --platform linux/amd64 --network none --volume "$FILES:$FILES:ro" \
+  --volume "$PWD/build/library/android/$ABI:/library:ro" sqlite4 /library/codec-static "$@"

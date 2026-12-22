@@ -1,0 +1,130 @@
+//! tables COMMAND FILE...: reads the tables of database files.
+//!
+//! sqlite.c, beside this folder, has the same commands.
+
+#![dialect(Rust)]
+
+use database::path::{self, Closed};
+use database::{Database, Problem, Refused, Step};
+use std::fs::File;
+use std::io::Write;
+
+ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn, OpenFile };
+ghost { from Rattle.vfs.specs use IsReading };
+
+fn main() {
+    let mut arguments = std::env::args().skip(1);
+    let command = arguments.next().unwrap_or_default();
+    let mut out = Vec::new();
+    if command == "time" {
+        let file = arguments.next().unwrap();
+        let root = arguments.next().unwrap().parse().unwrap();
+        time(&file, root, arguments.next().unwrap().parse().unwrap(), &mut out);
+    }
+    for file in arguments {
+        match command.as_str() {
+            "roots" => roots(&file, &mut out),
+            "rows" => rows(&file, &mut out),
+            _ => panic!("no such command"),
+        }
+        if out.len() > 1 << 16 {
+            std::io::stdout().write_all(&out).unwrap();
+            out.clear();
+        }
+    }
+    std::io::stdout().write_all(&out).unwrap();
+}
+
+fn hex(bytes: &[u8], out: &mut Vec<u8>) {
+    let digits = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(digits[(byte / 16) as usize]);
+        out.push(digits[(byte % 16) as usize]);
+    }
+}
+
+/// FNV-1a, over eight bytes at a time where it can.
+fn mix(mut sum: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        sum = (sum ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    sum
+}
+
+fn database(file: &str, out: &mut Vec<u8>) -> Option<Database<File>>
+    requires { (file : OpenFile) → MayGoOn File-ghosts.allows file.session (IsReading file.descriptor) }
+{
+    let why = match path::open(file.as_bytes()) {
+        Ok(database) => return Some(database),
+        Err(Closed::CannotOpen) => "can't open",
+        Err(Closed::Refused(Refused::Unfit(Problem::NotADatabase))) => "not a database",
+        Err(Closed::Refused(Refused::Unfit(Problem::Damaged))) => "damaged",
+        Err(Closed::Refused(Refused::Failed)) => "failed",
+        Err(Closed::HasJournal) => "has a journal",
+        Err(Closed::HasLog) => "has a log",
+    };
+    writeln!(out, "{file}: {why}").unwrap();
+    None
+}
+
+/// Takes each page of the file for a table's root, and says how many rows that has, a sum over them, and how it ends.
+fn roots(file: &str, out: &mut Vec<u8>) {
+    let Some(mut database) = database(file, out) else { return };
+    let layout = database.layout();
+    writeln!(out, "{file}: {} pages of {} bytes, {} usable", layout.count, layout.page_size, layout.usable).unwrap();
+    let mut record = Vec::new();
+    for root in 0..=layout.count + 1 {
+        let mut scan = database.table(root);
+        let (mut count, mut sum) = (0, 0xcbf29ce484222325);
+        let end = loop {
+            match database.next(&mut scan, &mut record) {
+                Step::Row(rowid) => {
+                    count += 1;
+                    sum = mix(mix(sum, &rowid.to_le_bytes()), &(record.len() as u64).to_le_bytes());
+                    sum = mix(sum, &record);
+                }
+                Step::End => break "end",
+                Step::Damaged => break "damaged",
+                Step::Failed => break "failed",
+            }
+        };
+        writeln!(out, "{root} {count} {sum:016x} {end}").unwrap();
+    }
+}
+
+/// Opens a file and reads one of its tables, many times.
+fn time(file: &str, root: u32, times: usize, out: &mut Vec<u8>) {
+    let (mut count, mut sum) = (0u64, 0u64);
+    for _ in 0..times {
+        let Some(mut database) = database(file, out) else { return };
+        let mut scan = database.table(root);
+        let mut record = Vec::new();
+        while let Step::Row(rowid) = database.next(&mut scan, &mut record) {
+            count += 1;
+            sum = sum.wrapping_add(rowid as u64).wrapping_add(record.len() as u64 + record[record.len() - 1] as u64);
+        }
+    }
+    writeln!(out, "{count} {sum}").unwrap();
+}
+
+/// Every row of every tree, for a closer look. This reads whole tables at once.
+fn rows(file: &str, out: &mut Vec<u8>) {
+    let Some(mut database) = database(file, out) else { return };
+    let layout = database.layout();
+    writeln!(out, "{file}: {} pages of {} bytes, {} usable", layout.count, layout.page_size, layout.usable).unwrap();
+    for root in 0..=layout.count + 1 {
+        let mut rows = Vec::new();
+        let end = match database.read(root, &mut rows) {
+            Step::End => "end",
+            Step::Damaged => "damaged",
+            _ => "failed",
+        };
+        writeln!(out, "root {root}").unwrap();
+        for row in &rows {
+            write!(out, "{} ", row.rowid).unwrap();
+            hex(&row.bytes, out);
+            out.push(b'\n');
+        }
+        writeln!(out, "{end}").unwrap();
+    }
+}

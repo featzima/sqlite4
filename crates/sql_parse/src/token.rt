@@ -1,0 +1,369 @@
+//! Splits a text into tokens where SQLite does. As there, a zero byte ends the text.
+
+/// What a token is. Keywords aren't told apart from names.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// The text is over.
+    End,
+    Space,
+    Comment,
+    Word,
+    /// A name in double quotes, backticks or brackets
+    Quoted,
+    /// A text in single quotes
+    Text,
+    Blob,
+    Integer,
+    Float,
+    /// A number with underscores between its digits
+    Grouped,
+    Variable,
+    Minus,
+    Arrow,
+    Open,
+    Close,
+    Semicolon,
+    Plus,
+    Star,
+    Slash,
+    Percent,
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    ShiftLeft,
+    Greater,
+    GreaterEqual,
+    ShiftRight,
+    BitOr,
+    Concat,
+    BitAnd,
+    BitNot,
+    Comma,
+    Dot,
+    /// Something that SQL doesn't have, or a text or name that doesn't end
+    Unknown,
+}
+
+/// The byte at a place, or 0 behind the end.
+#[inline]
+fn at(sql: &[u8], place: usize) -> u8
+    ensures { result ≢ 0 → place < length sql.now }
+{
+    if place < sql.len() { sql[place] } else { 0 }
+}
+
+pub fn is_space(byte: u8) -> bool
+    ensures { result ≡ true → byte ≢ 0 }
+{
+    matches!(byte, b'\t'..=b'\r' | b' ')
+}
+
+pub fn is_digit(byte: u8) -> bool
+    ensures { result ≡ true → byte ≢ 0 }
+{
+    matches!(byte, b'0'..=b'9')
+}
+
+fn is_hex_digit(byte: u8) -> bool
+    ensures { result ≡ true → byte ≢ 0 }
+{
+    matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+}
+
+/// Whether a name can have this byte, though not each can be its first. Bytes from 128 on are parts of other letters.
+fn is_in_name(byte: u8) -> bool
+    ensures { result ≡ true → byte ≢ 0 }
+{
+    matches!(byte, b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | 128..=255)
+}
+
+/// The kind of the token at `start`, and where it ends.
+pub fn token(sql: &[u8], start: usize) -> (Kind, usize)
+    requires { start ≤ length sql.now }
+    ensures within { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+    ensures moves { result.0 ≢ types.End → start < result.1 }
+{
+    let first = at(sql, start);
+    if first == 0 {
+        return (Kind::End, start);
+    }
+    let second = at(sql, start + 1);
+    let one = start + 1;
+    match first {
+        b'\t' | b'\n' | 12 | b'\r' | b' ' => (Kind::Space, spaces(sql, one)),
+        b'-' => {
+            if second == b'-' {
+                (Kind::Comment, line(sql, one))
+            } else if second == b'>' {
+                (Kind::Arrow, if at(sql, start + 2) == b'>' { start + 3 } else { start + 2 })
+            } else {
+                (Kind::Minus, one)
+            }
+        }
+        b'(' => (Kind::Open, one),
+        b')' => (Kind::Close, one),
+        b';' => (Kind::Semicolon, one),
+        b'+' => (Kind::Plus, one),
+        b'*' => (Kind::Star, one),
+        b'/' => {
+            if second == b'*' && at(sql, start + 2) != 0 {
+                (Kind::Comment, comment(sql, start + 2))
+            } else {
+                (Kind::Slash, one)
+            }
+        }
+        b'%' => (Kind::Percent, one),
+        b'=' => (Kind::Equal, if second == b'=' { start + 2 } else { one }),
+        b'<' => match second {
+            b'=' => (Kind::LessEqual, start + 2),
+            b'>' => (Kind::NotEqual, start + 2),
+            b'<' => (Kind::ShiftLeft, start + 2),
+            _ => (Kind::Less, one),
+        },
+        b'>' => match second {
+            b'=' => (Kind::GreaterEqual, start + 2),
+            b'>' => (Kind::ShiftRight, start + 2),
+            _ => (Kind::Greater, one),
+        },
+        b'!' => if second == b'=' { (Kind::NotEqual, start + 2) } else { (Kind::Unknown, one) },
+        b'|' => if second == b'|' { (Kind::Concat, start + 2) } else { (Kind::BitOr, one) },
+        b',' => (Kind::Comma, one),
+        b'&' => (Kind::BitAnd, one),
+        b'~' => (Kind::BitNot, one),
+        b'\'' | b'"' | b'`' => quoted(sql, one, first),
+        b'[' => bracketed(sql, one),
+        b'.' => if is_digit(second) { number(sql, one, first) } else { (Kind::Dot, one) },
+        b'0'..=b'9' => number(sql, one, first),
+        b'?' => (Kind::Variable, plain_digits(sql, one)),
+        b'$' | b'@' | b'#' | b':' => variable(sql, one),
+        b'x' | b'X' => if second == b'\'' { blob(sql, start + 2) } else { (Kind::Word, name(sql, one)) },
+        // The mark that some editors put at the start of a text
+        0xef => {
+            if second == 0xbb && at(sql, start + 2) == 0xbf { (Kind::Space, start + 3) } else { (Kind::Word, name(sql, one)) }
+        }
+        b'a'..=b'z' | b'A'..=b'Z' | b'_' | 128..=255 => (Kind::Word, name(sql, one)),
+        _ => (Kind::Unknown, one),
+    }
+}
+
+fn spaces(sql: &[u8], start: usize) -> usize
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result) × (result ≤ length sql.now) }
+{
+    let mut end = start;
+    while is_space(at(sql, end)) {
+        end += 1;
+    }
+    end
+}
+
+/// Where a line ends.
+fn line(sql: &[u8], start: usize) -> usize
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result) × (result ≤ length sql.now) }
+{
+    let mut end = start;
+    while !matches!(at(sql, end), 0 | b'\n') {
+        end += 1;
+    }
+    end
+}
+
+/// Behind the next `*/`, or at the end if there is none.
+fn comment(sql: &[u8], start: usize) -> usize
+    requires { start < length sql.now }
+    ensures { (start ≤ result) × (result ≤ length sql.now) }
+{
+    let mut last = at(sql, start);
+    let mut end = start + 1;
+    while last != b'*' || at(sql, end) != b'/' {
+        last = at(sql, end);
+        if last == 0 {
+            return end;
+        }
+        end += 1;
+    }
+    end + 1
+}
+
+/// Behind the quote that ends this text or name. Two in a row are one that belongs to it.
+fn quoted(sql: &[u8], start: usize, quote: u8) -> (Kind, usize)
+    requires { (start ≤ length sql.now) × (quote ≢ 0) }
+    ensures { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+{
+    let mut end = start;
+    while at(sql, end) != 0 {
+        if at(sql, end) == quote {
+            end += 1;
+            if at(sql, end) != quote {
+                return (if quote == b'\'' { Kind::Text } else { Kind::Quoted }, end);
+            }
+        }
+        end += 1;
+    }
+    (Kind::Unknown, end)
+}
+
+fn bracketed(sql: &[u8], start: usize) -> (Kind, usize)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+{
+    let mut end = start;
+    while at(sql, end) != 0 {
+        end += 1;
+        if at(sql, end - 1) == b']' {
+            return (Kind::Quoted, end);
+        }
+    }
+    (Kind::Unknown, end)
+}
+
+fn name(sql: &[u8], start: usize) -> usize
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result) × (result ≤ length sql.now) }
+{
+    let mut end = start;
+    while is_in_name(at(sql, end)) {
+        end += 1;
+    }
+    end
+}
+
+fn plain_digits(sql: &[u8], start: usize) -> usize
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result) × (result ≤ length sql.now) }
+{
+    let mut end = start;
+    while is_digit(at(sql, end)) {
+        end += 1;
+    }
+    end
+}
+
+/// Where digits with underscores between them end, and whether there are underscores.
+fn digits(sql: &[u8], start: usize) -> (usize, bool)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.0) × (result.0 ≤ length sql.now) }
+{
+    let mut end = start;
+    let mut grouped = false;
+    while is_digit(at(sql, end)) || at(sql, end) == b'_' {
+        if at(sql, end) == b'_' {
+            grouped = true;
+        }
+        end += 1;
+    }
+    (end, grouped)
+}
+
+fn hex_digits(sql: &[u8], start: usize) -> (usize, bool)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.0) × (result.0 ≤ length sql.now) }
+{
+    let mut end = start;
+    let mut grouped = false;
+    while is_hex_digit(at(sql, end)) || at(sql, end) == b'_' {
+        if at(sql, end) == b'_' {
+            grouped = true;
+        }
+        end += 1;
+    }
+    (end, grouped)
+}
+
+/// A number whose first byte stands in front of `start`: a digit, or the point.
+fn number(sql: &[u8], start: usize, first: u8) -> (Kind, usize)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+{
+    let mut kind = if first == b'.' { Kind::Float } else { Kind::Integer };
+    let (mut end, mut grouped) = (start, false);
+    if first == b'0' && matches!(at(sql, start), b'x' | b'X') && is_hex_digit(at(sql, start + 1)) {
+        (end, grouped) = hex_digits(sql, start + 2);
+    } else {
+        (end, grouped) = digits(sql, start);
+        if first != b'.' && at(sql, end) == b'.' {
+            kind = Kind::Float;
+            let (behind, more) = digits(sql, end + 1);
+            end = behind;
+            grouped = grouped || more;
+        }
+        let exponent = exponent(sql, end);
+        if exponent != end {
+            kind = Kind::Float;
+            let (behind, more) = digits(sql, exponent);
+            end = behind;
+            grouped = grouped || more;
+        }
+    }
+    let rest = name(sql, end);
+    if rest != end {
+        return (Kind::Unknown, rest);
+    }
+    (if grouped { Kind::Grouped } else { kind }, end)
+}
+
+/// Where the digits of an exponent start, or `place` if none stands there.
+fn exponent(sql: &[u8], place: usize) -> usize
+    requires { place ≤ length sql.now }
+    ensures { (place ≤ result) × (result ≤ length sql.now) }
+{
+    if !matches!(at(sql, place), b'e' | b'E') {
+        return place;
+    }
+    if is_digit(at(sql, place + 1)) {
+        return place + 1;
+    }
+    if matches!(at(sql, place + 1), b'+' | b'-') && is_digit(at(sql, place + 2)) { place + 2 } else { place }
+}
+
+/// The rest of a variable. As in Tcl, it may have `::` in it, and something in parentheses at its end.
+fn variable(sql: &[u8], start: usize) -> (Kind, usize)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+{
+    let mut end = start;
+    let mut is_named = false;
+    loop {
+        if at(sql, end) == b':' && at(sql, end + 1) == b':' {
+            end += 2;
+        } else if is_in_name(at(sql, end)) {
+            is_named = true;
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if !is_named {
+        // SQLite goes no further than this without a name, and doesn't look for parentheses.
+        return (Kind::Unknown, end);
+    }
+    if at(sql, end) != b'(' {
+        return (Kind::Variable, end);
+    }
+    end += 1;
+    while !matches!(at(sql, end), 0 | b')') && !is_space(at(sql, end)) {
+        end += 1;
+    }
+    if at(sql, end) == b')' { (Kind::Variable, end + 1) } else { (Kind::Unknown, end) }
+}
+
+/// The rest of a blob, behind its first quote.
+fn blob(sql: &[u8], start: usize) -> (Kind, usize)
+    requires { start ≤ length sql.now }
+    ensures { (start ≤ result.1) × (result.1 ≤ length sql.now) }
+{
+    let mut end = start;
+    while is_hex_digit(at(sql, end)) {
+        end += 1;
+    }
+    let is_whole = at(sql, end) == b'\'' && (end - start) % 2 == 0;
+    while !matches!(at(sql, end), 0 | b'\'') {
+        end += 1;
+    }
+    if at(sql, end) != 0 {
+        end += 1;
+    }
+    (if is_whole { Kind::Blob } else { Kind::Unknown }, end)
+}

@@ -1,0 +1,35 @@
+-- Numbers of two and four bytes, the highest first.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.page.specs use number_at
+from RattleGenerated.Prelude use List, Some, [], drop, refl, take, ◌∷◌, ◌≡◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+-- The list from a place on, if the item there is known.
+from_place : (bytes : List ℕ) (place next byte : ℕ) → next ≡ place + 1 → get_elem? bytes place ≡ Some byte
+    → drop place bytes ≡ byte ∷ drop next bytes
+from_place bytes place next byte is found =
+    let same : suc place ≡ next = omega in
+    drop_at bytes place found ∙ ap (λ n. byte ∷ drop n bytes) same
+
+pub two_bytes : (bytes : List ℕ) (start a b : ℕ)
+    → get_elem? bytes start ≡ Some a → get_elem? bytes (start + 1) ≡ Some b
+    → number_at 2 start bytes ≡ a * 256 + b
+two_bytes bytes start a b first second =
+    let one = from_place bytes start (start + 1) a refl first in
+    let two = from_place bytes (start + 1) (start + 2) b omega second in
+    rw (one, two) omega
+
+pub four_bytes : (bytes : List ℕ) (start a b c d : ℕ)
+    → get_elem? bytes start ≡ Some a → get_elem? bytes (start + 1) ≡ Some b
+    → get_elem? bytes (start + 2) ≡ Some c → get_elem? bytes (start + 3) ≡ Some d
+    → number_at 4 start bytes ≡ ((a * 256 + b) * 256 + c) * 256 + d
+four_bytes bytes start a b c d first second third fourth =
+    let one = from_place bytes start (start + 1) a refl first in
+    let two = from_place bytes (start + 1) (start + 2) b omega second in
+    let three = from_place bytes (start + 2) (start + 3) c omega third in
+    let four = from_place bytes (start + 3) (start + 4) d omega fourth in
+    rw (one, two, three, four) omega

@@ -1,0 +1,34 @@
+-- What a file's calls say about its content.
+--
+-- The proofs can't know what is in a file. They only know what the system answered. So each claim about a file is
+-- about every content that fits those answers. If nobody writes to the file meanwhile, and the system tells the truth,
+-- then what is really in the file is one of them.
+
+pub mod Lemmas
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.std.specs.System.Fs.Clauses use AreAll, OpenFile
+from Rattle.std.specs.System.Fs.Control use IsReadAt
+from Rattle.std.specs.System.Fs.Status use IsStatus, status_in
+from RattleDenotation.Platform use Exchange
+from RattleGenerated.Prelude use List, [], drop, length, pos, take, ◌++◌, ◌≡◌, ◌⊎◌
+from native.List use get_or, replicate
+
+-- The calls that read a file or ask for its size.
+abbrev pub IsReading : (descriptor : ℕ) → Exchange → Type 0
+IsReading descriptor call = IsStatus descriptor call ⊎ ((size : ℕ) × (offset : ℕ) × IsReadAt descriptor size offset call)
+
+-- What a call says if the file has this content. A read may give fewer bytes than it was asked for, but none only at
+-- the end of the file.
+pub record Agrees (descriptor : ℕ) (content : List ℕ) (call : Exchange) : Type 0 where
+  pub size : (code : ℕ) → IsStatus descriptor call → call.result ≡ pos code → (status_in call).size ≡ length content
+  pub bytes : (size offset count : ℕ) → IsReadAt descriptor size offset call → call.result ≡ pos count
+      → (count ≤ length content - offset)
+        × (take count (get_or call.received 0 []) ≡ take count (drop offset content))
+        × (0 < size → count ≡ 0 → length content ≤ offset)
+
+abbrev pub Fits : OpenFile → (content : List ℕ) → Type 0
+Fits file content = AreAll (Agrees file.descriptor content) file.session.calls
+
+-- The bytes at an offset, with zeros for what is behind the end.
+abbrev pub bytes_at : (offset size : ℕ) → (content : List ℕ) → List ℕ
+bytes_at offset size content = take size (drop offset content ++ replicate size 0)

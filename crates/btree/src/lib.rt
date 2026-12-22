@@ -1,0 +1,56 @@
+//! Reads the rows of a table in order. What they are is in specs/Lib.antt.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod payload;
+mod scan;
+
+use page::Layout;
+
+pub use scan::Scan;
+
+/// Where the pages come from.
+pub trait Pages {
+    /// How many bytes each page has.
+    ghost size: { Self → ℕ };
+    /// What a program can't know for sure, such as the content of a file.
+    ghost World: { Type 0 };
+    /// Whether what was read so far fits it.
+    ghost fits: { Self → World → Type 0 };
+    /// The pages in such a world, by their numbers.
+    ghost disk: { World → ℕ → List ℕ };
+
+    /// The bytes of a page, or None if it can't be read.
+    fn page(&mut self, number: u32) -> Option<&[u8]>
+        requires { 0 < number }
+        ensures size { size self.new ≡ size self.old }
+        ensures whole { (bytes : _) → result ≡ Some bytes → length bytes.now ≡ size self.old }
+        ensures earlier { (world : World) → fits self.new world → fits self.old world }
+        ensures bytes { (world : World) (bytes : _) → fits self.new world → result ≡ Some bytes → bytes.now ≡ disk world number };
+}
+
+/// A page on the way from the root to a leaf, and which of its cells or children is next.
+#[derive(Clone, Copy)]
+struct Place {
+    number: u32,
+    next: usize,
+}
+
+#[derive(Clone, Copy)]
+pub enum Step {
+    /// The rowid. The record's bytes are in the buffer.
+    Row(i64),
+    End,
+    Damaged,
+    /// A page can't be read.
+    Failed,
+}
+
+/// Whether there is such a page. One page is only for locks, in files that are large enough to have it.
+#[inline]
+fn is_page(layout: &Layout, number: u32) -> bool
+    ensures { result ≡ specs.is_page layout.now number }
+{
+    number != 0 && number <= layout.count && number as usize != 0x4000_0000 / layout.page_size + 1
+}

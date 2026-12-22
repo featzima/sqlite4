@@ -1,0 +1,44 @@
+# Proves everything on a real x86-64 processor, and compares the result with SQLite. It begins with the proofs of Rattle's
+# own library, so it takes a while.
+name: Proofs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'docker/**'
+      - 'tests/planted/**'
+      - 'tools/translate/**'
+      - 'MODULE.bazel*'
+
+permissions: {}
+
+concurrency:
+  group: proofs
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Make room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+
+      - name: Prove every crate, and check that planted bugs are refused
+        run: docker/run.sh prove
+      - name: Compare with SQLite
+        run: docker/run.sh diff
+
+      - name: Check that the Dart package has the proven code
+        run: |
+          tools/native.sh calls
+          tools/package.sh --check

@@ -1,0 +1,138 @@
+# Builds the Dart package's libraries, and tests it on Android, iOS, macOS and Linux.
+name: Package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+env:
+  FLUTTER: 3.50.4 # comes with Dart 3.14.4
+
+jobs:
+  libraries:
+    uses: ./.github/workflows/libraries.yml
+    permissions:
+      contents: read
+
+  dart:
+    name: Dart on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: packages/sqlite4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.4
+
+      - name: Build SQLite's shell, which knows the right answers
+        working-directory: .
+        run: |
+          tools/fetch_sqlite.sh
+          source=build/downloads/amalgamation/sqlite-amalgamation-3550000
+          cc -O2 -o build/sqlite3 $source/shell.c $source/sqlite3.c -lm
+          echo "SQLITE3=$PWD/build/sqlite3" >> "$GITHUB_ENV"
+
+      - run: dart pub get
+      - run: dart format --output none --set-exit-if-changed hook lib test
+      - run: dart analyze --fatal-infos hook lib test
+      - run: dart test
+
+  android:
+    name: Android ${{ matrix.api }}, ${{ matrix.target }}
+    needs: libraries
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 24 # the oldest one that Flutter supports
+            target: default
+          - api: 36 # with memory pages of 16 KiB
+            target: google_apis_ps16k
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: packages/sqlite4/native
+
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          working-directory: packages/sqlite4/example
+          script: flutter test integration_test
+
+  ios:
+    name: iOS simulator on ${{ matrix.runner }}
+    needs: libraries
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first one has simulators for arm64, and the second one for x86-64.
+        runner: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: ${{ env.FLUTTER }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: packages/sqlite4/native
+
+      - name: Start a simulator
+        run: |
+          device=$(xcrun simctl list devices available | grep -m 1 'iPhone' | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}')
+          xcrun simctl bootstatus "$device" -b
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+
+      - name: Run the example's tests
+        working-directory: packages/sqlite4/example
+        run: flutter test integration_test -d "$DEVICE"
+
+      - name: Build the example for real devices
+        if: matrix.runner == 'macos-latest'
+        working-directory: packages/sqlite4/example
+        run: flutter build ios --release --no-codesign

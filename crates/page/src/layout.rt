@@ -1,0 +1,52 @@
+//! The header at the start of a database file.
+
+use crate::{Layout, Problem, read_16, read_32};
+
+/// How many bytes of the first page the header takes.
+pub const HEADER: usize = 100;
+
+/// Whether `bytes` has `expected` at `start`.
+fn has(bytes: &[u8], start: usize, expected: &[u8]) -> bool
+    requires { start + length expected.now ≤ length bytes.now }
+    ensures { result ≡ specs.has bytes.now start expected.now }
+{
+    let mut place = start;
+    for &byte in expected {
+        if bytes[place] != byte {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// Reads the header of a file that has `size` bytes. If it has fewer than the header, zeros stand for the rest.
+pub fn layout(header: &[u8], size: usize) -> Result<Layout, Problem>
+    requires { length header.now ≡ 100 }
+    ensures { result ≡ specs.layout header.now size }
+{
+    // On some systems SQLite writes one byte into an empty file.
+    if size <= 1 {
+        return Ok(Layout { page_size: 4096, usable: 4096, count: 0, size: 0 });
+    }
+    // The name of the format, the version that is needed to read it, and three sizes that never vary
+    if !has(header, 0, b"SQLite format 3\0") || header[19] > 2 || !has(header, 21, &[64, 32, 32]) {
+        return Err(Problem::NotADatabase);
+    }
+    let page_size = header[16] as usize * 256 + header[17] as usize * 65536;
+    if !matches!(page_size, 512 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768 | 65536) {
+        return Err(Problem::NotADatabase);
+    }
+    let in_file = (size - 1) / page_size + 1;
+    // Versions of SQLite before 3.7.0 didn't keep the count up to date, nor the copy of the file's version behind it.
+    let written = read_32(header, 28) as usize;
+    let count = if written == 0 || read_32(header, 24) != read_32(header, 92) { in_file } else { written };
+    if count > in_file || count > 0xffff_ffff {
+        return Err(Problem::Damaged);
+    }
+    let usable = page_size - header[20] as usize;
+    if usable < 480 {
+        return Err(Problem::NotADatabase);
+    }
+    Ok(Layout { page_size, usable, count: count as u32, size })
+}

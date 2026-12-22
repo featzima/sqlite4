@@ -1,0 +1,184 @@
+-- The rows of a table, from "B-tree Pages" and "Cell Payload Overflow Pages" in
+-- https://www.sqlite.org/fileformat2.html. A `disk` gives the bytes of each page by its number.
+
+pub mod Lemmas
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
+from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step
+from Rattle.page.specs use cell, child, node, number_at, pointer
+from Rattle.page.types use Cell, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, take, true, ℤ, ⊤, ◌&&◌,
+    ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+
+-- What a table gives, in order: rows, and then its end or damage.
+pub data Rows : Type 0 where
+  whole : Rows
+  damaged : Rows
+  row : (rowid : ℤ) (bytes : List ℕ) → Rows → Rows
+
+-- One after the other. Nothing comes after damage.
+abbrev pub before : Rows → Rows → Rows
+before whole next = next
+before damaged _ = damaged
+before (row rowid bytes rest) next = row rowid bytes (before rest next)
+
+-- SQLite takes a tree with more levels than this to be damaged.
+abbrev pub most_levels : ℕ
+most_levels = 20
+
+-- The page at 1 GiB is only for locks, in files that are large enough to have it.
+abbrev pub is_page : Layout → (number : ℕ) → Bool
+is_page layout number =
+    not (eqb number 0) && leb number layout.count && not (eqb number (0x40000000 / layout.page_size + 1))
+
+-- ---- A record
+
+-- Whether the file has the first `amount` bytes of a page.
+abbrev pub reaches : Layout → (number amount : ℕ) → Bool
+reaches layout number amount = leb ((number - 1) * layout.page_size + amount) layout.size
+
+abbrev pub append : List ℕ → Option (List ℕ) → Option (List ℕ)
+append _ None = None
+append front (Some rest) = Some (front ++ rest)
+
+-- The next `size` bytes of a record, from this overflow page on. Each one starts with the number of the next, and has
+-- at least one byte of the record. So `most` pages are enough if `size` is at most that.
+abbrev pub overflow : (most : ℕ) → Layout → (disk : ℕ → List ℕ) → (size number : ℕ) → Option (List ℕ)
+overflow zero _ _ size _ = cond (eqb size 0) (Some []) None
+overflow (suc most) layout disk size number =
+    cond (eqb size 0) (Some [])
+    (cond (is_page layout number && reaches layout number (4 + min size (layout.usable - 4)))
+        (append (take (min size (layout.usable - 4)) (drop 4 (disk number)))
+            (overflow most layout disk (size - min size (layout.usable - 4)) (number_at 4 0 (disk number))))
+        None)
+
+-- The record of a cell on the page with these bytes. None if it is longer than all pages together, or if an overflow
+-- page is missing.
+abbrev pub record_of : Layout → (disk : ℕ → List ℕ) → (bytes : List ℕ) → Cell → Option (List ℕ)
+record_of layout disk bytes cell =
+    cond (ltb (layout.page_size * layout.count) cell.size) None
+        (append (take cell.local (drop cell.start bytes))
+            (overflow (cell.size - cell.local) layout disk (cell.size - cell.local)
+                (number_at 4 (cell.start + cell.local) bytes)))
+
+-- What a function that reads bytes says, and what is then in its buffer. It gives a step only if it can't read them.
+abbrev pub Reads : (bytes : Option (List ℕ)) → Option Step → (buffer : List ℕ) → Type 0
+Reads bytes None buffer = bytes ≡ Some buffer
+Reads bytes (Some Damaged) _ = bytes ≡ None
+Reads _ (Some Failed) _ = ⊤
+Reads _ (Some End) _ = ⊥
+Reads _ (Some (Row _)) _ = ⊥
+
+-- ---- A tree
+
+-- The rows of `left` cells of a leaf, from `index` on.
+abbrev pub leaf_rows : Layout → (disk : ℕ → List ℕ) → Node → (bytes : List ℕ) → (left index : ℕ) → Rows
+leaf_rows _ _ _ _ zero _ = whole
+leaf_rows layout disk node bytes (suc left) index =
+    elim (cell layout bytes (pointer layout node bytes index)) [
+      | None ↦ damaged
+      | Some cell ↦
+        elim (record_of layout disk bytes cell) [
+          | None ↦ damaged
+          | Some payload ↦ row cell.rowid payload (leaf_rows layout disk node bytes left (index + 1))
+        ]
+    ]
+
+-- The rows of `left` children, from `index` on. `rows` gives those of the child with a number.
+abbrev pub child_rows : (rows : ℕ → Rows) → Layout → Node → (bytes : List ℕ) → (left index : ℕ) → Rows
+child_rows _ _ _ _ zero _ = whole
+child_rows rows layout node bytes (suc left) index =
+    before (rows (child layout node bytes index)) (child_rows rows layout node bytes left (index + 1))
+
+-- What a page has from its cell or child `index` on.
+abbrev pub node_rows :
+    (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → (bytes : List ℕ) → Option Node → (index : ℕ) → Rows
+node_rows _ _ _ _ None _ = damaged
+node_rows rows layout disk bytes (Some node) index =
+    cond node.is_leaf (leaf_rows layout disk node bytes (node.count - index) index)
+        (child_rows rows layout node bytes (node.count + 1 - index) index)
+
+abbrev pub page_rows : (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → (number index : ℕ) → Rows
+page_rows rows layout disk number index =
+    node_rows rows layout disk (disk number) (node layout number (disk number)) index
+
+-- Only a root may have no cells: that of an empty table, or the first page while it has a single child.
+abbrev pub has_cells : (is_root : Bool) (number : ℕ) → Option Node → Bool
+has_cells _ _ None = false
+has_cells is_root number (Some node) = not (eqb node.count 0) || is_root && (node.is_leaf || eqb number 1)
+
+abbrev pub is_sound : Layout → (disk : ℕ → List ℕ) → (is_root : Bool) (number : ℕ) → Bool
+is_sound layout disk is_root number =
+    is_page layout number && has_cells is_root number (node layout number (disk number))
+
+-- The rows of the tree that starts at a page, if it has at most this many levels.
+abbrev pub tree : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → (is_root : Bool) (number : ℕ) → Rows
+tree zero _ _ _ _ = damaged
+tree (suc levels) layout disk is_root number =
+    cond (is_sound layout disk is_root number) (page_rows (tree levels layout disk false) layout disk number 0) damaged
+
+-- The rows of the table with this root. A file that is empty has an empty table at page 1.
+abbrev pub table : Layout → (disk : ℕ → List ℕ) → (root : ℕ) → Rows
+table layout disk root =
+    cond (eqb layout.count 0 && eqb root 1) whole (tree most_levels layout disk true root)
+
+-- ---- A scan
+
+-- What is left at the places of a scan, whose first one is in the root: the rest of the last one's page, then of the
+-- one before it, and so on. `after` comes behind all of them.
+abbrev pub pending : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → List Place → (after : Rows) → Rows
+pending _ _ _ [] after = after
+pending levels layout disk (place ∷ rest) after =
+    pending (levels - 1) layout disk rest
+        (before (page_rows (tree (levels - 1) layout disk false) layout disk place.number place.next) after)
+
+-- What a scan with these fields still has to give.
+abbrev pub left : Layout → (disk : ℕ → List ℕ) → (root : ℕ) (has_begun : Bool) → List Place → Rows
+left layout disk root has_begun places =
+    cond has_begun (pending most_levels layout disk places whole) (table layout disk root)
+
+-- How a step goes from what was left to what is left now. If a page can't be read, it says nothing.
+abbrev pub Gives : (rows : Rows) → Step → (bytes : List ℕ) → (rest : Rows) → Type 0
+Gives rows (Row rowid) bytes rest = rows ≡ row rowid bytes rest
+Gives rows End _ rest = (rows ≡ whole) × (rest ≡ whole)
+Gives rows Damaged _ rest = (rows ≡ damaged) × (rest ≡ whole)
+Gives _ Failed _ _ = ⊤
+
+-- What it means that a scan goes down to a page, or that it can't.
+abbrev pub Enters : Layout → (disk : ℕ → List ℕ) → (levels : ℕ) (is_root : Bool) (number : ℕ) → Option Step → Type 0
+Enters layout disk levels is_root number None =
+    tree levels layout disk is_root number
+    ≡ page_rows (tree (levels - 1) layout disk false) layout disk number 0
+Enters layout disk levels is_root number (Some Damaged) = tree levels layout disk is_root number ≡ damaged
+Enters _ _ _ _ _ (Some Failed) = ⊤
+Enters _ _ _ _ _ (Some End) = ⊥
+Enters _ _ _ _ _ (Some (Row _)) = ⊥
+
+-- The same for a single move of the scan, which may also go to another page and give no step.
+abbrev pub GoesOn : (rows : Rows) → Option Step → (bytes : List ℕ) → (rest : Rows) → Type 0
+GoesOn rows None _ rest = rows ≡ rest
+GoesOn rows (Some (Row rowid)) bytes rest = rows ≡ row rowid bytes rest
+GoesOn rows (Some End) _ rest = (rows ≡ whole) × (rest ≡ whole)
+GoesOn rows (Some Damaged) _ _ = rows ≡ damaged
+GoesOn _ (Some Failed) _ _ = ⊤
+
+-- ---- That a scan ends
+
+-- More than twice the most cells that a page can have.
+abbrev pub width : ℕ
+width = 2 ^ 15
+
+-- Each step to another page makes this smaller, whatever the pages say.
+abbrev pub work : (levels : ℕ) → List Place → ℕ
+work zero _ = 0
+work (suc _) [] = 0
+work (suc levels) (place ∷ rest) = (width - 1 - place.next) * width ^ levels + work levels rest
+
+abbrev pub AreSound : List Place → Type 0
+AreSound [] = ⊤
+AreSound (place ∷ rest) = (0 < place.number) × (place.next + 2 ≤ width) × AreSound rest
+
+-- The places of a scan are these and then the last one.
+abbrev pub IsLast : (init places : List Place) (last : Place) → Type 0
+IsLast init places last =
+    (places ≡ init ++ [ last ]) × (length init < 20) × AreSound init × (0 < last.number) × (last.next + 2 ≤ width)

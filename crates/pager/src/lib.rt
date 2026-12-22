@@ -1,0 +1,118 @@
+//! Reads the pages of a database file, and keeps some of them in memory.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use btree::Pages;
+use page::{HEADER, Layout, Problem};
+use std::fs::logged::Logged;
+use std::mem::replace;
+use vfs::Reader;
+
+ghost { from Rattle.vfs.specs use Fits };
+
+const SLOTS: usize = 512;
+
+/// Room for one page. Its number is 0 if it has none.
+#[derive(Drop)]
+struct Slot {
+    number: u32,
+    bytes: Vec<u8>,
+}
+
+#[derive(Drop)]
+#[keyed_by(Logged)]
+pub struct Pager<F: Logged> {
+    reader: Reader<F>,
+    layout: Layout,
+    /// Page n can only be in slot n % SLOTS.
+    slots: Vec<Slot>,
+    /// So the header is on the first page.
+    ghost large: { 512 ≤ layout.page_size },
+    ghost all: { length slots ≡ 512 },
+    ghost kept: { specs.AreKept (F-Logged.file reader.file) layout.page_size slots },
+}
+
+#[derive(Clone, Copy)]
+pub enum Refused {
+    /// The file can't be read.
+    Failed,
+    Unfit(Problem),
+}
+
+/// What the header of a file says about its pages.
+pub fn layout<F: Logged>(reader: &mut Reader<F>) -> Result<Layout, Refused>
+    ensures earlier {
+        (content : List ℕ) → Fits (F-Logged.file reader.new.file) content → Fits (F-Logged.file reader.old.file) content
+    }
+    ensures layout {
+        (content : List ℕ) → Fits (F-Logged.file reader.new.file) content → specs.Opens (specs.layout_of content) result
+    }
+{
+    let Some(size) = reader.size() else {
+        return Err(Refused::Failed);
+    };
+    let mut header = [0; HEADER];
+    if !reader.fill(&mut header, 0) {
+        return Err(Refused::Failed);
+    }
+    match page::layout(&header, size) {
+        Ok(layout) => Ok(layout),
+        Err(problem) => Err(Refused::Unfit(problem)),
+    }
+}
+
+impl<F: Logged> Pager<F> {
+    pub fn new(reader: Reader<F>, layout: Layout) -> Pager<F>
+        ensures { (result.reader ≡ reader) × (result.layout ≡ layout) }
+    {
+        let mut slots = Vec::new();
+        for _ in 0..SLOTS {
+            slots.push(Slot { number: 0, bytes: Vec::new() });
+        }
+        Pager { reader, layout, slots }
+    }
+
+    #[total]
+    pub fn layout(&self) -> Layout
+        ensures { result ≡ self.now.layout }
+    {
+        self.layout
+    }
+
+    /// Reads a page into its slot. `false` if the file can't be read.
+    fn load(&mut self, number: u32) -> bool
+        requires { 0 < number }
+        ensures layout { self.new.layout ≡ self.old.layout }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.reader.file) content → Fits (F-Logged.file self.old.reader.file) content
+        }
+        ensures there { result ≡ true → specs.IsAt self.new.slots (number % 512) number }
+    {
+        let slot = number as usize % SLOTS;
+        let mut bytes = replace(&mut self.slots[slot], Slot { number: 0, bytes: Vec::new() }).bytes;
+        bytes.resize(self.layout.page_size, 0);
+        if !self.reader.fill(&mut bytes, (number as usize - 1) * self.layout.page_size) {
+            return false;
+        }
+        self.slots[slot] = Slot { number, bytes };
+        true
+    }
+}
+
+impl<F: Logged> Pages for Pager<F> {
+    ghost size = { λ it. it.layout.page_size };
+    ghost World = { specs.World };
+    ghost fits = { λ it world. Fits (F-Logged.file it.reader.file) world.content × (world.layout ≡ it.layout) };
+    ghost disk = { λ world. specs.disk world.layout.page_size world.content };
+
+    #[inline]
+    #[partial]
+    fn page(&mut self, number: u32) -> Option<&[u8]> {
+        let slot = number as usize % SLOTS;
+        if self.slots[slot].number != number && !self.load(number) {
+            return None;
+        }
+        Some(&self.slots[slot].bytes)
+    }
+}

@@ -1,0 +1,43 @@
+-- The pages of a file with a given content.
+
+pub mod Lemmas
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌, ◌<◌
+from Rattle.page.specs use layout
+from Rattle.page.types use Layout, Problem
+from Rattle.pager.types use Failed, Refused, Slot, Unfit
+from Rattle.std.specs.System.Fs.Clauses use OpenFile
+from Rattle.vfs.specs use Fits, bytes_at
+from RattleGenerated.Prelude use Err, List, None, Ok, Option, Result, Some, [], length, ⊤, ◌∷◌, ◌≡◌
+from native.List use get_elem?
+
+-- Each page by its number. The first one has the number 1.
+abbrev pub disk : (page_size : ℕ) (content : List ℕ) → (number : ℕ) → List ℕ
+disk page_size content number = bytes_at ((number - 1) * page_size) page_size content
+
+abbrev pub layout_of : (content : List ℕ) → Result Layout Problem
+layout_of content = layout (bytes_at 0 100 content) (length content)
+
+-- What a program that opened the file says about it. If it couldn't read the file, that means nothing.
+abbrev pub Opens : Result Layout Problem → Result Layout Refused → Type 0
+Opens is (Ok layout) = is ≡ Ok layout
+Opens is (Err (Unfit problem)) = is ≡ Err problem
+Opens _ (Err Failed) = ⊤
+
+-- What the pages of an open file depend on.
+pub record World : Type 0 where
+  pub content : List ℕ
+  pub layout : Layout
+
+abbrev pub IsKept : OpenFile → (page_size : ℕ) → Slot → Type 0
+IsKept file page_size slot =
+    0 < slot.number
+    → (length slot.bytes ≡ page_size)
+      × ((content : List ℕ) → Fits file content → slot.bytes ≡ disk page_size content slot.number)
+
+abbrev pub AreKept : OpenFile → (page_size : ℕ) → List Slot → Type 0
+AreKept _ _ [] = ⊤
+AreKept file page_size (slot ∷ rest) = IsKept file page_size slot × AreKept file page_size rest
+
+-- A slot has the page with this number.
+abbrev pub IsAt : List Slot → (index number : ℕ) → Type 0
+IsAt slots index number = (slot : Slot) × (get_elem? slots index ≡ Some slot) × (slot.number ≡ number)

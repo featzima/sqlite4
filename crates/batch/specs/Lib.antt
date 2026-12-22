@@ -1,0 +1,79 @@
+-- Rows as plain numbers and bytes.
+
+pub mod Lemmas
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.batch.types use Batch, Damaged, End, Ending, Failed, Full
+from Rattle.btree.specs use Rows, damaged, row, whole
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.database.specs use then_rows
+from Rattle.database.types use Row
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, pos, true, ℕ, ℤ, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from native.List use replicate
+
+-- ---- Values
+
+-- The first number of a value. A size over 2 ^ 60 would wrap around, but no record is that long.
+abbrev pub head : (kind size : ℕ) → ℤ
+head kind size = signed 64 ((size * 8 + kind) % 2 ^ 64)
+
+abbrev pub bytes_of : Value → List ℕ
+bytes_of Null = []
+bytes_of (Integer _) = []
+bytes_of (Real _) = []
+bytes_of (Text text) = text.now
+bytes_of (Blob blob) = blob.now
+
+-- The two numbers of a value whose bytes start at this place.
+abbrev pub numbers_of : (place : ℕ) → Value → List ℤ
+numbers_of _ Null = [ head 5 0, pos 0 ]
+numbers_of _ (Integer number) = [ head 1 0, number ]
+numbers_of _ (Real bits) = [ head 2 0, signed 64 bits ]
+numbers_of place (Text text) = [ head 3 (length text.now), pos place ]
+numbers_of place (Blob blob) = [ head 4 (length blob.now), pos place ]
+
+abbrev pub all_bytes : List Value → List ℕ
+all_bytes [] = []
+all_bytes (value ∷ rest) = bytes_of value ++ all_bytes rest
+
+abbrev pub all_numbers : (place : ℕ) → List Value → List ℤ
+all_numbers _ [] = []
+all_numbers place (value ∷ rest) = numbers_of place value ++ all_numbers (place + length (bytes_of value)) rest
+
+-- What a batch with these values is.
+abbrev pub Has : Batch → List Value → Type 0
+Has batch values = (batch.numbers ≡ all_numbers 0 values) × (batch.bytes ≡ all_bytes values)
+
+-- ---- Rows
+
+-- The rowid, as many values as the caller wants, and how many of them the record has. NULL stands for the others.
+abbrev pub row_with : (columns : ℕ) → (rowid : ℤ) → Option (List Value) → Option (List Value)
+row_with _ _ None = None
+row_with columns rowid (Some values) =
+    Some (Integer rowid ∷ values ++ replicate (columns - length values) Null ++ [ Integer (signed 64 (length values)) ])
+
+abbrev pub both : Option (List Value) → Option (List Value) → Option (List Value)
+both None _ = None
+both (Some _) None = None
+both (Some first) (Some rest) = Some (first ++ rest)
+
+-- One row after the other. None if a record is damaged.
+abbrev pub values_of : (columns : ℕ) → List Row → Option (List Value)
+values_of _ [] = Some []
+values_of columns (first ∷ rest) = both (row_with columns first.rowid (decode columns first.bytes)) (values_of columns rest)
+
+-- What adding a row says: its answer, and what the batch then has.
+abbrev pub Adds : Option (List Value) → (answer : Bool) → (Now : List Value → Type 0) → (old : List Value) → Type 0
+Adds None answer Now old = (answer ≡ false) × Now old
+Adds (Some added) answer Now old = (answer ≡ true) × Now (old ++ added)
+
+-- How a batch goes from what was left of a table to what is left now. If a page can't be read, it says nothing.
+abbrev pub Ends : (columns : ℕ) → Ending → (old : Rows) → (added : List Row) → (new : Rows) → Type 0
+Ends _ Full old added new = (0 < length added) × (old ≡ then_rows added new)
+Ends _ End old added _ = old ≡ then_rows added whole
+Ends columns Damaged old added new =
+    (old ≡ then_rows added damaged)
+    ⊎ ((next : Row) × (old ≡ then_rows added (row next.rowid next.bytes new)) × (decode columns next.bytes ≡ None))
+Ends _ Failed _ _ _ = ⊤

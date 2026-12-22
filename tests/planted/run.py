@@ -3,7 +3,8 @@
 Each case is a copy of its crate with an edit in it. The copies stand in /src/planted, beside the copy of
 the project that docker/run.sh makes, and Bazel proves them all at once.
 Some edits are harmless and have to prove, which shows that a refusal comes from the bug itself.
-Arguments choose crates, such as //crates/varint. After --show it prints what the prover said about each edit.
+Arguments choose crates, such as //crates/varint. After --show it prints what the prover said about each edit. While you
+write new cases, give them `?` as the text of the refusal: after --new it tries only those.
 """
 import json
 import shutil
@@ -67,8 +68,8 @@ def judge(case, succeeded, said):
 def main():
     if Path(__file__).resolve().parents[2] != copy:
         raise SystemExit("run this with docker/run.sh prove")
-    wanted = [word for word in sys.argv[1:] if word != "--show"]
-    cases = [case for case in CASES if not wanted or case.target in wanted]
+    wanted = [word for word in sys.argv[1:] if not word.startswith("--")]
+    cases = [case for case in CASES if (not wanted or case.target in wanted) and ("--new" not in sys.argv or case.refused == "?")]
     shutil.rmtree(planted, ignore_errors=True)
     start = time.monotonic()
     try:
@@ -76,6 +77,8 @@ def main():
         succeeded, said = build(labels)
     finally:
         shutil.rmtree(planted, ignore_errors=True)
+        # What Bazel made of them takes about 30 MB for each edit.
+        shutil.rmtree(copy / "bazel-bin/planted", ignore_errors=True)
     failures = 0
     for case, label in zip(cases, labels):
         problem = judge(case, label in succeeded, said[label])

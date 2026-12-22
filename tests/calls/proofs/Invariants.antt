@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.calls.crate.given use database-given
+from Rattle.std.specs.System.Fs.Clauses use no_claim
+from RattleGenerated.Prelude use ⊤
+
+-- This program claims nothing of its system calls.
+abbrev pub database {𝓁} : database-given {𝓁, _}
+database = record { File-ghosts = record { allows = no_claim }; loop-status = λ _. ⊤ }

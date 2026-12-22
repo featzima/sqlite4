@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.crate.given use payload-read_overflow-given, scan-impl-Scan-next-given
+from Rattle.btree.specs use AreSound, append, left, most_levels, overflow, pending, whole, work
+from RattleGenerated.Prelude use List, length, true, ◌≡◌
+
+-- With the rest of the overflow pages, the buffer has the whole record. Each page takes at least one byte of what is left,
+-- so there are never more of them than bytes.
+abbrev pub payload-read_overflow {𝓁} : (g : _) → payload-read_overflow-given {𝓁, _} g
+payload-read_overflow g = record {
+  loop-left = λ now.
+    (g.P-Pages.size now.pages.old ≡ now.args.layout.now.page_size)
+    × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
+      → (most : ℕ) × (now.left ≤ most)
+        × (append now.args.buffer.old (overflow now.args.size now.args.layout.now (g.P-Pages.disk world) now.args.size now.args.first)
+          ≡ append now.buffer.old (overflow most now.args.layout.now (g.P-Pages.disk world) now.left now.next)));
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub scan-impl-Scan-next {𝓁} : (g : _) → scan-impl-Scan-next-given {𝓁, _} g
+scan-impl-Scan-next g = record {
+  loop-self = λ now.
+    (now.self.old.layout ≡ now.args.self.old.layout)
+    × (now.self.old.has_begun ≡ true)
+    × (length now.self.old.places ≤ 20)
+    × AreSound now.self.old.places
+    × (g.P-Pages.size now.pages.old ≡ now.args.self.old.layout.page_size)
+    × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
+      → left now.args.self.old.layout (g.P-Pages.disk world) now.args.self.old.root now.args.self.old.has_begun now.args.self.old.places
+        ≡ pending most_levels now.self.old.layout (g.P-Pages.disk world) now.self.old.places whole);
+  loop-self-measure = λ now. work 20 now.self.places;
+}

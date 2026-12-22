@@ -1,0 +1,11 @@
+# Unlike .gitignore, this leaves the libraries of native/ in: whoever uses the package needs them.
+.dart_tool/
+.idea/
+*.iml
+build/
+pubspec.lock
+.flutter-plugins-dependencies
+/example/android/.gradle/
+/example/android/local.properties
+/example/ios/Pods/
+/example/ios/.symlinks/

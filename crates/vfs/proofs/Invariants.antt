@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.std.specs.System.Fs.Clauses use MayGoOn, no_claim
+from Rattle.std.specs.System.Linux use ends_at_first_zero
+from Rattle.vfs.crate.given use impl-Reader-F-fill-given, path-start-given, path-target-given, path-terminated-given
+from Rattle.vfs.specs use Fits, IsReading
+from RattleGenerated.Prelude use List, [], ℕ, drop, length, take, true, ◌++◌, ◌∷◌, ◌≡◌
+
+abbrev pub impl-Reader-F-fill {𝓁} : ⦃the-fs-status-Metadata-read : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → (g : _) → impl-Reader-F-fill-given {𝓁, _} g
+impl-Reader-F-fill g = record {
+  loop-done = λ now.
+    let file = g.F-Logged.file now.self.old.file in
+    MayGoOn g.F-Logged.allows file.session (IsReading file.descriptor)
+    × (length now.buffer.old ≡ length now.args.buffer.old)
+    × (now.done ≤ length now.buffer.old)
+    × ((content : List ℕ) → Fits file content → Fits (g.F-Logged.file now.args.self.old.file) content)
+    × ((content : List ℕ) → Fits file content
+      → (now.done ≤ length content - now.offset) × (take now.done now.buffer.old ≡ take now.done (drop now.offset content)));
+}
+
+-- Nothing is claimed of the calls that look at a file beside a database.
+abbrev pub path-start {𝓁} : path-start-given {𝓁}
+path-start = record { File-ghosts = record { allows = no_claim } }
+
+abbrev pub path-target {𝓁} : path-target-given {𝓁, _}
+path-target = record { loop-folder = λ now. now.folder ≤ length now.args.path.now }
+
+abbrev pub path-terminated {𝓁} : path-terminated-given {𝓁, _}
+path-terminated = record {
+  loop-byte = λ now.
+    (ends_at_first_zero (now.string ++ [ 0 ]) ≡ true)
+    × (length now.string + length now.byte-iterator ≡ length now.args.path.now);
+}

@@ -1,0 +1,77 @@
+# sqlite4
+
+Reads SQLite databases on Android and iOS. The code that reads the files isn't SQLite's: it is written anew in [Rattle](https://github.com/anthropics/rattle), and formally proven to give the right rows.
+
+**This is an early preview.** It reads whole tables. It can't write yet, and it doesn't run SQL yet. Rattle itself is a research preview, so don't use this for anything important.
+
+```dart
+import 'package:sqlite4/sqlite4.dart';
+
+final database = Database.open('/path/to/contacts.db');
+for (final {'name': name as String, 'age': age as int?} in database.table('person').rows) {
+  print('$name is ${age ?? 'of unknown age'}');
+}
+database.close();
+```
+
+## What you get
+
+- **`Database.open(path)`** opens a file, or throws a `DatabaseException` whose `problem` says why it can't.
+- **`database.tables`** and **`database.table(name)`** give the tables, with their columns, types and keys.
+- **`table.rows`** gives the rows one after the other. A large table never fills the memory.
+- **`SqlRow`** is a `Map<String, Object?>`, so patterns can take it apart. `row.rowid` is the row's number.
+
+| SQLite | Dart |
+|---|---|
+| INTEGER | `int` |
+| REAL | `double` |
+| TEXT, in UTF-8 or UTF-16 | `String` |
+| BLOB | `Uint8List` |
+| NULL | `null` |
+
+Rows don't need the database any more, so another isolate can read a large table for your app:
+
+```dart
+final rows = await Isolate.run(() {
+  final database = Database.open(path);
+  try {
+    return database.table('person').rows.toList();
+  } finally {
+    database.close();
+  }
+});
+```
+
+## What it can't do yet
+
+- **Write, or run SQL.** Both are planned.
+- **Read a database that something else is changing.** It also refuses a file with a write-ahead log or an unfinished journal beside it. If another library has the database open, close it there first.
+- **Read some kinds of tables:** those made `WITHOUT ROWID`, virtual tables and views. Generated columns that aren't `STORED` can't be read either. All of these throw an `UnsupportedError`.
+- **Skip what you don't need.** It always reads whole rows. If your rows have large blobs, SQLite is faster when you want only the other columns.
+
+## Platforms
+
+The package has a library ready for each of these, so your app needs no other setup:
+
+| | |
+|---|---|
+| Android 7 and later | arm64, armv7, x86-64, x86 |
+| iOS devices | arm64 |
+| iOS simulators | arm64, x86-64 |
+
+It also works on macOS and Linux, where clang compiles it while your app is built. To compile it yourself for phones too, add this to your app's `pubspec.yaml`:
+
+```yaml
+hooks:
+  user_defines:
+    sqlite4:
+      compile: true
+```
+
+## How far you can trust it
+
+- **Proven:** for any file, even a damaged one, the reading code never touches memory that isn't its own, always comes to an end, and gives exactly the rows that a short specification of SQLite's file format defines. A damaged file gives the rows before the damage, and then an exception.
+- **Tested against SQLite 3.55.0:** the specification itself, the reading of `CREATE TABLE` statements, the translation from proven code to C, and the Dart code.
+- **Assumed:** that Rattle's own tools and your C compiler are right.
+
+This package has no connection to the SQLite project.

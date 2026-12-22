@@ -1,0 +1,13 @@
+/// Reads the tables of SQLite databases. The code that reads the files is formally proven to be right.
+///
+/// ```dart
+/// final database = Database.open('contacts.db');
+/// for (final {'name': name as String, 'age': age as int?} in database.table('person').rows) {
+///   print('$name is ${age ?? 'of unknown age'}');
+/// }
+/// database.close();
+/// ```
+library;
+
+export 'src/database.dart' show Database, SqlColumn, SqlRow, SqlTable;
+export 'src/exception.dart' show DatabaseException, Problem;

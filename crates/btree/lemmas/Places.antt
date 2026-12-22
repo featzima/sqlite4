@@ -1,0 +1,121 @@
+-- A scan's places, seen from the last one. The work left at them gets less with each move.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.btree.specs use AreSound, IsLast, width, work
+from Rattle.btree.types use Place
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from RattleGenerated.Prelude use List, Some, [], drop, length, refl, take, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use drop_of_length-le, get_elem?, length-append, length-take_of_le, set, take-append-drop
+from native.Nat use pow-suc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub split_last : (places : List Place) (depth : ℕ) (last : Place)
+    → length places ≡ depth → get_elem? places (depth - 1) ≡ Some last → 0 < depth
+    → places ≡ take (depth - 1) places ++ [ last ]
+split_last places depth last is found some =
+    let over : length places ≤ suc (depth - 1) = omega only (is, some) in
+    let behind : drop (suc (depth - 1)) places ≡ [] = drop_of_length-le places over in
+    let from_last : drop (depth - 1) places ≡ [ last ] =
+        drop_at places (depth - 1) found ∙ ap (λ it. last ∷ it) behind in
+    sym (take-append-drop (depth - 1) places) ∙ ap (λ it. take (depth - 1) places ++ it) from_last
+
+pub set-last : (init : List Place) (last new : Place) → set (init ++ [ last ]) (length init) new ≡ init ++ [ new ]
+set-last [] last new = refl
+set-last (place ∷ rest) last new = ap (λ it. place ∷ it) (set-last rest last new)
+
+pub sound-append : (init : List Place) (last : Place)
+    → AreSound init → 0 < last.number → last.next + 2 ≤ width → AreSound (init ++ [ last ])
+sound-append [] last sound there small = (there, small, tt)
+sound-append (place ∷ rest) last sound there small = (sound.0, sound.1, sound-append rest last sound.2 there small)
+
+pub sound-init : (init : List Place) (last : Place) → AreSound (init ++ [ last ]) → AreSound init
+sound-init [] last sound = tt
+sound-init (place ∷ rest) last sound = (sound.0, sound.1, sound-init rest last sound.2)
+
+pub sound-last : (init : List Place) (last : Place)
+    → AreSound (init ++ [ last ]) → (0 < last.number) × (last.next + 2 ≤ width)
+sound-last [] last sound = (sound.0, sound.1)
+sound-last (place ∷ rest) last sound = sound-last rest last sound.2
+
+pub is_last : (places : List Place) (depth : ℕ) (last : Place)
+    → length places ≡ depth → get_elem? places (depth - 1) ≡ Some last → 0 < depth → length places ≤ 20 → AreSound places
+    → IsLast (take (depth - 1) places) places last
+is_last places depth last is found some few sound =
+    let split = split_last places depth last is found some in
+    let whole = subst AreSound split sound in
+    let fits : depth - 1 ≤ length places = omega only is in
+    let size = length-take_of_le (depth - 1) places fits in
+    let under : length (take (depth - 1) places) < 20 = omega only (size, is, few, some) in
+    let ends = sound-last (take (depth - 1) places) last whole in
+    (split, under, sound-init (take (depth - 1) places) last whole, ends.0, ends.1)
+
+-- What the invariant of a scan needs
+pub sound_with : (init places : List Place) (last : Place) → IsLast init places last
+    → (length places ≤ 20) × AreSound places
+sound_with init places last (is, few, sound, there, small) =
+    let size = length-append init [ last ] in
+    rw is (omega only (size, few), sound-append init last sound there small)
+
+pub set_is_last : (init places : List Place) (last new : Place) (at : ℕ) → IsLast init places last → length init ≡ at
+    → 0 < new.number → new.next + 2 ≤ width → IsLast init (set places at new) new
+set_is_last init places last new at (is, few, sound, there, small) size some fits =
+    (rw (is, ← size) (set-last init last new), few, sound, some, fits)
+
+work-none : (levels : ℕ) → work levels [] ≡ 0
+work-none zero = refl
+work-none (suc levels) = refl
+
+pub work-last : (levels : ℕ) (init : List Place) (last : Place) → length init < levels
+    → work levels (init ++ [ last ])
+      ≡ work levels init + (width - 1 - last.next) * width ^ (levels - length init - 1)
+work-last zero init last fits = absurd (omega only fits)
+work-last (suc levels) [] last fits =
+    let same : suc levels - 0 - 1 ≡ levels = omega in
+    rw (same, work-none levels) omega
+work-last (suc levels) (place ∷ rest) last fits =
+    let deeper : suc levels - suc (length rest) - 1 ≡ levels - length rest - 1 = omega in
+    let on = work-last levels rest last (omega only fits) in
+    rw (deeper, on) omega
+
+positive : (n : ℕ) → 0 < width ^ n
+positive zero = omega
+positive (suc n) = rw (pow-suc width n) (omega (positive n))
+
+at_least : (a b : ℕ) → 0 < a → 0 < b → 0 < a * b
+at_least a b some more = grind only (some, more)
+
+-- Leaving a page
+pub less_without : (init : List Place) (last : Place) → length init < 20 → last.next + 2 ≤ width
+    → work 20 init < work 20 (init ++ [ last ])
+less_without init last fits small =
+    let some = at_least (width - 1 - last.next) (width ^ (20 - length init - 1)) (omega only small)
+        (positive (20 - length init - 1)) in
+    rw (work-last 20 init last fits) (omega only some)
+
+-- Going down to a child
+pub less_deeper : (init : List Place) (last : Place) (child : ℕ) → length init + 1 < 20 → last.next + 3 ≤ width
+    → work 20 ((init ++ [ record last { next = last.next + 1 } ]) ++ [ record { number = child; next = 0 } ])
+      < work 20 (init ++ [ last ])
+less_deeper init last child fits small =
+    let next : Place = record last { next = last.next + 1 } in
+    let under : Place = record { number = child; next = 0 } in
+    let unit : ℕ = width ^ (20 - length init - 2) in
+    let base : ℕ = work 20 init in
+    let steps : ℕ = width - 1 - (last.next + 1) in
+    let fits_here : length init < 20 = omega only fits in
+    let longer : length (init ++ [ next ]) ≡ length init + 1 = length-append init [ next ] in
+    let fits_below : length (init ++ [ next ]) < 20 = omega only (fits, longer) in
+    let level : 20 - length init - 1 ≡ suc (20 - length init - 2) = omega only fits in
+    let power : width ^ (20 - length init - 1) ≡ unit * width = ap (λ n. width ^ n) level ∙ pow-suc width _ in
+    let below : width ^ (20 - length (init ++ [ next ]) - 1) ≡ unit =
+        ap (λ n. width ^ n) (omega only (longer, fits)) in
+    let old : work 20 (init ++ [ last ]) ≡ base + (steps + 1) * (unit * width) =
+        work-last 20 init last fits_here
+            ∙ ap (λ n. base + n * width ^ (20 - length init - 1)) (omega only small)
+            ∙ ap (λ n. base + (steps + 1) * n) power in
+    let middle : work 20 (init ++ [ next ]) ≡ base + steps * (unit * width) =
+        work-last 20 init next fits_here ∙ ap (λ n. base + steps * n) power in
+    let new : work 20 ((init ++ [ next ]) ++ [ under ]) ≡ base + steps * (unit * width) + (width - 1) * unit =
+        work-last 20 (init ++ [ next ]) under fits_below ∙ rw (middle, below) refl in
+    let some : 0 < unit = positive (20 - length init - 2) in
+    rw (new, old) (omega only some)

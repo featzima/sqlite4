@@ -1,0 +1,12 @@
+-- Rows one after the other.
+
+from Rattle.btree.specs use Rows, row
+from Rattle.database.specs use then_rows
+from Rattle.database.types use Row
+from RattleGenerated.Prelude use List, [], refl, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use ap
+
+pub then_one : (rows : List Row) (last : Row) (rest : Rows)
+    → then_rows (rows ++ [ last ]) rest ≡ then_rows rows (row last.rowid last.bytes rest)
+then_one [] last rest = refl
+then_one (first ∷ others) last rest = ap (row first.rowid first.bytes) (then_one others last rest)

@@ -1,0 +1,596 @@
+//! What a CREATE TABLE says about the columns.
+//!
+//! It gets the text that SQLite keeps in a database, so SQLite has accepted it. For any other text the answer may be None,
+//! or a table that makes no sense.
+
+use crate::token::{Kind, token};
+
+ghost { from Rattle.sql_parse.types use End };
+
+#[derive(Drop)]
+pub struct Table {
+    pub columns: Vec<Column>,
+    /// The column that is another name for the rowid. A row's record has a NULL in its place.
+    pub rowid: Option<usize>,
+    /// Without rowids, the rows are in the tree of an index.
+    pub has_rowids: bool,
+    pub is_strict: bool,
+}
+
+#[derive(Drop)]
+pub struct Column {
+    pub name: Vec<u8>,
+    /// Its type as it was written, or in capitals if it is one of the types that a STRICT table can have.
+    pub declared: Vec<u8>,
+    pub affinity: Affinity,
+    /// Whether its type is just INTEGER. Only such a column can stand for the rowid.
+    pub is_integer: bool,
+    /// Whether it belongs to the primary key.
+    pub is_key: bool,
+    /// Whether it is NOT NULL. In some tables each column of the primary key is.
+    pub is_required: bool,
+    pub generated: Generated,
+    /// What it holds in rows that are older than the column.
+    pub default: Default,
+}
+
+/// What SQLite tries to turn a value into before it stores it.
+#[derive(Clone, Copy)]
+pub enum Affinity {
+    Blob,
+    Text,
+    Numeric,
+    Integer,
+    Real,
+}
+
+/// Whether an expression gives the column's value. The rows only have it if it's stored.
+#[derive(Clone, Copy)]
+pub enum Generated {
+    No,
+    Virtual,
+    Stored,
+}
+
+/// A default as it was written: a number with its sign, a text without its quotes, or the digits of a blob.
+#[derive(Drop)]
+pub struct Default {
+    pub kind: Written,
+    pub text: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Written {
+    /// NULL, or nothing
+    Null,
+    Number,
+    Text,
+    Blob,
+    /// Some other expression
+    Other,
+}
+
+/// Words that end the type of a column. Each of them starts a constraint. GENERATED does so too, but not always.
+const CONSTRAINTS: [&[u8]; 11] = [
+    b"constraint", b"default", b"null", b"not", b"primary", b"unique", b"check", b"references", b"collate", b"as", b"deferrable",
+];
+
+/// Words that start a constraint of the whole table.
+const TABLE_CONSTRAINTS: [&[u8]; 5] = [b"constraint", b"primary", b"unique", b"check", b"foreign"];
+
+/// The types that a STRICT table can have
+const TYPES: [&[u8]; 6] = [b"any", b"blob", b"int", b"integer", b"real", b"text"];
+
+#[inline]
+fn lower(byte: u8) -> u8 {
+    if matches!(byte, b'A'..=b'Z') { byte + 32 } else { byte }
+}
+
+/// Whether two names are the same. As in SQLite, only the letters from A to Z may be small in one and capital in the other.
+fn is_same(one: &[u8], other: &[u8]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < one.len() {
+        if lower(one[place]) != lower(other[place]) {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+fn is_one_of(word: &[u8], words: &[&[u8]]) -> bool {
+    for &other in words {
+        if is_same(word, other) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A token that is neither a space nor a comment.
+#[derive(Clone, Copy)]
+struct Part {
+    kind: Kind,
+    start: usize,
+    end: usize,
+}
+
+/// The next one from a place on.
+fn part(sql: &[u8], place: usize) -> Part
+    requires { place ≤ length sql.now }
+    ensures within { (place ≤ result.start) × (result.start ≤ result.end) × (result.end ≤ length sql.now) }
+    ensures moves { result.kind ≢ End → result.start < result.end }
+{
+    let mut start = place;
+    loop {
+        let (kind, end) = token(sql, start);
+        if !matches!(kind, Kind::Space | Kind::Comment) {
+            return Part { kind, start, end };
+        }
+        start = end;
+    }
+}
+
+/// Goes through a statement.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    sql: &'a [u8],
+    /// The token at hand
+    part: Part,
+    ghost within: { (part.start ≤ part.end) × (part.end ≤ length sql.now) },
+    ghost moves: { part.kind ≢ End → part.start < part.end },
+}
+
+impl<'a> Reader<'a> {
+    fn new(sql: &'a [u8]) -> Reader<'a> {
+        Reader { sql, part: part(sql, 0) }
+    }
+
+    fn advance(&mut self)
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.end ≤ self.new.part.start }
+    {
+        self.part = part(self.sql, self.part.end);
+    }
+
+    fn text(&self) -> &'a [u8] {
+        &self.sql[self.part.start..self.part.end]
+    }
+
+    /// Whether the token is this word.
+    fn is(&self, word: &[u8]) -> bool
+        ensures { result ≡ true → self.now.part.kind ≢ End }
+    {
+        matches!(self.part.kind, Kind::Word) && is_same(self.text(), word)
+    }
+
+    fn is_any(&self, words: &[&[u8]]) -> bool {
+        matches!(self.part.kind, Kind::Word) && is_one_of(self.text(), words)
+    }
+
+    /// Goes on if the token is this word, and says whether it was.
+    fn take(&mut self, word: &[u8]) -> bool
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { result ≡ true → self.old.part.start < self.new.part.start }
+        ensures stays { result ≡ false → self.new ≡ self.old }
+    {
+        if !self.is(word) {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    /// Goes behind the token, or behind the whole group if it opens one, and says where that ends.
+    fn skip(&mut self) -> usize
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.kind ≢ End → self.old.part.start < self.new.part.start }
+        ensures within { (self.old.part.start ≤ result) × (result ≤ length self.old.sql.now) × (self.old.part.start ≤ self.new.part.start) }
+    {
+        let mut depth = 0u64;
+        loop {
+            match self.part.kind {
+                Kind::End => return self.part.end,
+                Kind::Open => depth = depth.wrapping_add(1),
+                Kind::Close => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let end = self.part.end;
+            self.advance();
+            if depth == 0 {
+                return end;
+            }
+        }
+    }
+
+    /// Reads a type, which may have several words, and one or two numbers in parentheses. It may also be missing.
+    fn declared(&mut self) -> &'a [u8]
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let start = self.part.start;
+        // Where the last word ends, and the two before it
+        let (mut end, mut second, mut third) = (start, start, start);
+        let (mut was_generated, mut is_always) = (false, false);
+        while matches!(self.part.kind, Kind::Word | Kind::Quoted | Kind::Text) && !self.is_any(&CONSTRAINTS) {
+            is_always = was_generated && self.is(b"always");
+            was_generated = self.is(b"generated");
+            (third, second) = (second, end);
+            end = self.skip();
+        }
+        if end != start && matches!(self.part.kind, Kind::Open) {
+            end = self.skip();
+        } else if is_always {
+            // GENERATED ALWAYS at the end belongs to the constraint that follows.
+            end = third;
+        }
+        &self.sql[start..end]
+    }
+
+    /// Reads the definition of a column, and says whether it is another name for the rowid.
+    fn column(&mut self) -> (Column, bool)
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let name = unquoted(self.text());
+        self.advance();
+        let (declared, affinity, is_integer) = type_of(self.declared());
+        let mut column = Column {
+            name,
+            declared,
+            affinity,
+            is_integer,
+            is_key: false,
+            is_required: false,
+            generated: Generated::No,
+            default: Default { kind: Written::Null, text: Vec::new() },
+        };
+        let mut can_be_rowid = is_integer;
+        while !matches!(self.part.kind, Kind::End | Kind::Comma | Kind::Close) {
+            if self.constraint(&mut column) {
+                can_be_rowid = false;
+            }
+        }
+        let is_rowid = can_be_rowid && column.is_key;
+        (column, is_rowid)
+    }
+
+    /// Reads a part of what follows a column's type. It says whether that is a PRIMARY KEY in descending order, which can't
+    /// stand for the rowid.
+    fn constraint(&mut self, column: &mut Column) -> bool
+        requires { self.old.part.kind ≢ End }
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start < self.new.part.start }
+    {
+        if self.take(b"not") {
+            if self.take(b"null") {
+                column.is_required = true;
+            }
+            return false;
+        }
+        if self.take(b"primary") {
+            self.take(b"key");
+            column.is_key = true;
+            return self.is(b"desc");
+        }
+        if self.take(b"default") {
+            column.default = self.default();
+            return false;
+        }
+        if self.take(b"as") {
+            self.skip();
+            column.generated = if self.is(b"stored") { Generated::Stored } else { Generated::Virtual };
+            return false;
+        }
+        // A name follows these, or another word that means nothing here.
+        if self.take(b"constraint") || self.take(b"collate") || self.take(b"references") || self.take(b"match") || self.take(b"set") {
+            self.skip();
+            return false;
+        }
+        self.skip();
+        false
+    }
+
+    /// Reads what follows DEFAULT.
+    fn default(&mut self) -> Default
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let start = *self;
+        let mut groups = 0u64;
+        let mut is_negative = false;
+        // SQLite drops each plus, wherever it stands.
+        while matches!(self.part.kind, Kind::Open | Kind::Plus) || (!is_negative && matches!(self.part.kind, Kind::Minus)) {
+            match self.part.kind {
+                Kind::Open => groups = groups.wrapping_add(1),
+                Kind::Minus => is_negative = true,
+                _ => {}
+            }
+            self.advance();
+        }
+        let found = self.literal(is_negative);
+        self.advance();
+        while groups > 0 && matches!(self.part.kind, Kind::Close) {
+            groups -= 1;
+            self.advance();
+        }
+        if groups == 0 {
+            return found;
+        }
+        *self = start;
+        self.skip();
+        Default { kind: Written::Other, text: Vec::new() }
+    }
+
+    /// The value of the token at hand.
+    fn literal(&self, is_negative: bool) -> Default {
+        let text = self.text();
+        let kind = match self.part.kind {
+            Kind::Integer | Kind::Float | Kind::Grouped => return Default { kind: Written::Number, text: number(text, is_negative) },
+            _ if is_negative => Written::Other,
+            Kind::Text | Kind::Quoted => return Default { kind: Written::Text, text: unquoted(text) },
+            Kind::Blob => return Default { kind: Written::Blob, text: digits(text) },
+            Kind::Word => {
+                if is_same(text, b"null") {
+                    Written::Null
+                } else if is_same(text, b"true") {
+                    return Default { kind: Written::Number, text: number(b"1", false) };
+                } else if is_same(text, b"false") {
+                    return Default { kind: Written::Number, text: number(b"0", false) };
+                } else if is_same(text, b"current_time") || is_same(text, b"current_date") || is_same(text, b"current_timestamp") {
+                    Written::Other
+                } else {
+                    return Default { kind: Written::Text, text: unquoted(text) };
+                }
+            }
+            _ => Written::Other,
+        };
+        Default { kind, text: Vec::new() }
+    }
+
+    /// Reads the constraints of the table, and gives the names of the columns of its primary key.
+    fn table_constraints(&mut self) -> Vec<Vec<u8>>
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let mut key = Vec::new();
+        while !matches!(self.part.kind, Kind::End | Kind::Close) {
+            if self.take(b"constraint") {
+                self.skip();
+            } else if self.take(b"primary") {
+                self.take(b"key");
+                key = self.names();
+            } else {
+                self.skip();
+            }
+        }
+        key
+    }
+
+    /// Reads a list in parentheses, and gives the name at the start of each part. More words may follow it.
+    fn names(&mut self) -> Vec<Vec<u8>>
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let mut names = Vec::new();
+        let mut depth = 0u64;
+        let mut is_start = false;
+        while !matches!(self.part.kind, Kind::End) {
+            match self.part.kind {
+                Kind::Open => {
+                    depth = depth.wrapping_add(1);
+                    is_start = true;
+                }
+                Kind::Close => depth = depth.wrapping_sub(1),
+                Kind::Comma => is_start = true,
+                _ => {
+                    if is_start {
+                        names.push(unquoted(self.text()));
+                    }
+                    is_start = false;
+                }
+            }
+            self.advance();
+            if depth == 0 {
+                break;
+            }
+        }
+        names
+    }
+}
+
+/// Reads a CREATE TABLE statement.
+pub fn read(sql: &[u8]) -> Option<Table> {
+    let mut reader = Reader::new(sql);
+    if !reader.take(b"create") || !reader.take(b"table") {
+        return None;
+    }
+    reader.advance();
+    if !matches!(reader.part.kind, Kind::Open) {
+        return None;
+    }
+    let mut table = Table { columns: Vec::new(), rowid: None, has_rowids: true, is_strict: false };
+    let mut key = Vec::new();
+    while matches!(reader.part.kind, Kind::Open | Kind::Comma) {
+        reader.advance();
+        if reader.is_any(&TABLE_CONSTRAINTS) {
+            key = reader.table_constraints();
+        } else {
+            let (column, is_rowid) = reader.column();
+            if is_rowid {
+                table.rowid = Some(table.columns.len());
+            }
+            table.columns.push(column);
+        }
+    }
+    if !matches!(reader.part.kind, Kind::Close) {
+        return None;
+    }
+    let is_only = key.len() == 1;
+    let mut place = 0;
+    while place < key.len() {
+        if let Some(column) = place_of(&table.columns, &key[place]) {
+            table.columns[column].is_key = true;
+            if is_only && table.columns[column].is_integer {
+                table.rowid = Some(column);
+            }
+        }
+        place += 1;
+    }
+    while !matches!(reader.part.kind, Kind::End) {
+        if reader.take(b"without") {
+            table.has_rowids = false;
+            table.rowid = None;
+        } else if reader.take(b"strict") {
+            table.is_strict = true;
+        } else {
+            reader.skip();
+        }
+    }
+    if table.is_strict || !table.has_rowids {
+        settle(&mut table);
+    }
+    Some(table)
+}
+
+/// Does what is different in a STRICT table, and in one without rowids.
+fn settle(table: &mut Table) {
+    let rowid = match table.rowid {
+        Some(place) => place,
+        None => table.columns.len(),
+    };
+    let mut place = 0;
+    while place < table.columns.len() {
+        let column = &mut table.columns[place];
+        if column.is_key && place != rowid {
+            column.is_required = true;
+        }
+        if table.is_strict && is_same(&column.declared, b"any") {
+            column.affinity = Affinity::Blob;
+        }
+        place += 1;
+    }
+}
+
+fn place_of(columns: &[Column], name: &[u8]) -> Option<usize>
+    ensures { (place : ℕ) → result ≡ Some place → place < length columns.now }
+{
+    let mut place = 0;
+    while place < columns.len() {
+        if is_same(&columns[place].name, name) {
+            return Some(place);
+        }
+        place += 1;
+    }
+    None
+}
+
+fn is_quote(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\'' | b'`' | b'[')
+}
+
+/// What stands between the quotes at the start, or everything if there are none. Two closing quotes in a row are one that
+/// belongs to it.
+fn unquoted(text: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    if text.is_empty() || !is_quote(text[0]) {
+        found.extend_from_slice(text);
+        return found;
+    }
+    let quote = if text[0] == b'[' { b']' } else { text[0] };
+    let mut place = 1;
+    while place < text.len() {
+        if text[place] == quote {
+            place += 1;
+            if place >= text.len() || text[place] != quote {
+                break;
+            }
+        }
+        found.push(text[place]);
+        place += 1;
+    }
+    found
+}
+
+/// A type as SQLite shows it, what it means, and whether it is just INTEGER. SQLite looks for words in it, such as INT, and
+/// the last such rule counts.
+fn type_of(written: &[u8]) -> (Vec<u8>, Affinity, bool) {
+    let mut name = written;
+    // This goes wrong for a type such as `[one] two`, and there SQLite does the same.
+    if name.len() >= 3 && is_quote(name[0]) && !has_quote(&name[1..name.len() - 1]) {
+        name = &name[1..name.len() - 1];
+    }
+    if name.len() >= 3 && is_one_of(name, &TYPES) {
+        let mut capitals = Vec::new();
+        for &byte in name {
+            capitals.push(if matches!(byte, b'a'..=b'z') { byte - 32 } else { byte });
+        }
+        let affinity = affinity(&capitals);
+        return (capitals, affinity, is_same(name, b"integer"));
+    }
+    let name = unquoted(name);
+    let affinity = if written.is_empty() { Affinity::Blob } else { affinity(&name) };
+    (name, affinity, false)
+}
+
+fn has_quote(text: &[u8]) -> bool {
+    for &byte in text {
+        if is_quote(byte) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Four letters as one number
+const fn letters(word: &[u8; 4]) -> u32 {
+    ((word[0] as u32 * 256 + word[1] as u32) * 256 + word[2] as u32) * 256 + word[3] as u32
+}
+
+fn affinity(name: &[u8]) -> Affinity {
+    let mut found = Affinity::Numeric;
+    let mut last = 0u32;
+    for &byte in name {
+        last = (last << 8) | lower(byte) as u32;
+        if last == letters(b"char") || last == letters(b"clob") || last == letters(b"text") {
+            found = Affinity::Text;
+        } else if last == letters(b"blob") {
+            if matches!(found, Affinity::Numeric | Affinity::Real) {
+                found = Affinity::Blob;
+            }
+        } else if last == letters(b"real") || last == letters(b"floa") || last == letters(b"doub") {
+            if matches!(found, Affinity::Numeric) {
+                found = Affinity::Real;
+            }
+        } else if last % (1 << 24) == letters(b"\0int") {
+            return Affinity::Integer;
+        }
+    }
+    found
+}
+
+/// A number with its sign, and without the underscores between its digits.
+fn number(text: &[u8], is_negative: bool) -> Vec<u8> {
+    let mut found = Vec::new();
+    if is_negative {
+        found.push(b'-');
+    }
+    for &byte in text {
+        if byte != b'_' {
+            found.push(byte);
+        }
+    }
+    found
+}
+
+/// What stands between the quotes of a blob.
+fn digits(text: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    if text.len() >= 3 {
+        found.extend_from_slice(&text[2..text.len() - 1]);
+    }
+    found
+}

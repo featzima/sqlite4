@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.btree.specs use Gives, Rows, left, row
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.database.crate.needs use
+    impl-Database-F-next-invariant_of-self-goal, impl-Database-F-next-returns-clause-earlier-goal,
+    impl-Database-F-next-returns-clause-rows-goal, impl-Database-F-number-invariant_of-self-2-goal,
+    impl-Database-F-number-invariant_of-self-goal, impl-Database-F-number-read_32-requires-goal,
+    impl-Database-F-number-returns-clause-earlier-goal, impl-Database-F-number-returns-goal,
+    impl-Database-F-number-returns-in_err-header-clause-earlier-goal, impl-Database-F-read-loop-self-init-goal,
+    impl-Database-F-read-loop-self-preserved-goal
+from Rattle.database.specs use left_in, then_rows
+from Rattle.database.specs.Lemmas.Reading use then_one
+from Rattle.database.types use Row
+from Rattle.page.specs use number_at
+from Rattle.page.types use Layout
+from Rattle.pager.specs use World, disk
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from RattleGenerated.Prelude use List, Ok, [], refl, ℕ, ◌*◌, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, with_elements)
+
+pub impl-Database-F-next-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-next-invariant_of-self-goal {𝓁}
+impl-Database-F-next-invariant_of-self generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-next.new.layout } in
+        let was = known.next.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub impl-Database-F-next-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-next-returns-clause-earlier-goal {𝓁}
+impl-Database-F-next-returns-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-next.new.layout } in
+    (known.next.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub impl-Database-F-next-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-next-returns-clause-rows-goal {𝓁}
+impl-Database-F-next-returns-clause-rows generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-next.new.layout } in
+    let old = known.args.scan.old in
+    let new = known.args.scan.new in
+    let step = known.next.result in
+    let bytes = known.args.buffer.new in
+    let size : now.layout.page_size ≡ old.layout.page_size =
+        known.next.ensures.size ∙ ap (λ it. it.page_size) (sym known.layout.ensures.value)
+        ∙ sym known.if-page_size-page_size.is ∙ known.page_size.ensures.value in
+    let gives : Gives (left_in content old) step bytes
+              (left new.layout (disk old.layout.page_size content) new.root new.has_begun new.places) =
+        subst (λ n. Gives (left old.layout (disk n content) old.root old.has_begun old.places) step bytes
+                      (left new.layout (disk n content) new.root new.has_begun new.places)) size
+          (known.next.ensures.rows now (rw known.end-self at fits, refl)) in
+    subst (λ (it : Layout). Gives (left_in content old) step bytes
+                              (left new.layout (disk it.page_size content) new.root new.has_begun new.places))
+      (sym known.next.ensures.layout) gives
+
+-- ---- A number of the header
+
+pub impl-Database-F-number-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-invariant_of-self-goal {𝓁}
+impl-Database-F-number-invariant_of-self generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-page.new.layout } in
+        let was = known.page-header.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub impl-Database-F-number-invariant_of-self-2 {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-invariant_of-self-2-goal {𝓁}
+impl-Database-F-number-invariant_of-self-2 generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-page.new.layout } in
+        let was = known.page-header.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub impl-Database-F-number-returns-in_err-header-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-returns-in_err-header-clause-earlier-goal {𝓁}
+impl-Database-F-number-returns-in_err-header-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-page.new.layout } in
+    (known.page-header.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub impl-Database-F-number-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-returns-clause-earlier-goal {𝓁}
+impl-Database-F-number-returns-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-page.new.layout } in
+    (known.page-header.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub impl-Database-F-number-read_32-requires {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-read_32-requires-goal {𝓁}
+impl-Database-F-number-read_32-requires generics known =
+    let whole = known.page-header.ensures.whole known.in_ok-header.field-0 known.in_ok-header.is in
+    omega only (whole, known.ranges.self-pager-invariant.large, known.requires)
+
+pub impl-Database-F-number-returns {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-number-returns-goal {𝓁}
+impl-Database-F-number-returns generics known content number fits is =
+    let now : World = record { content = content; layout = known.borrow-page.new.layout } in
+    let bytes = known.page-header.ensures.bytes now known.in_ok-header.field-0 (rw known.end-self at fits, refl)
+            known.in_ok-header.is in
+    let same : known.borrow-page.new.layout.page_size ≡ known.args.self.old.pager.layout.page_size =
+        ap (λ it. it.page_size) (known.page-header.ensures.earlier now (rw known.end-self at fits, refl)).1 in
+    let found : known.read_32.result ≡ number = grind only (is) in
+    sym found ∙ known.read_32.ensures.value
+      ∙ ap (number_at 4 (36 + 4 * known.args.which)) (bytes ∙ ap (λ n. disk n content 1) same)
+
+-- ---- A whole table
+
+pub impl-Database-F-read-loop-self-init {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-read-loop-self-init-goal {𝓁}
+impl-Database-F-read-loop-self-init generics known =
+    ([], sym (append-nil known.args.rows.old), λ content fits. sym (known.table-scan.ensures.rows content fits))
+
+pub impl-Database-F-read-loop-self-preserved {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → impl-Database-F-read-loop-self-preserved-goal {𝓁}
+impl-Database-F-read-loop-self-preserved generics known =
+    let (added, so_far, rows) = known.loop-self.invariant in
+    let last : Row = record { rowid = known.in-Row.field-0; bytes = known.borrow-next-2.new } in
+    (added ++ [ last ],
+      known.push.ensures.value ∙ ap (λ it. it ++ [ last ]) so_far ∙ append_assoc known.args.rows.old added [ last ],
+      λ content fits.
+        let one : left_in content known.loop-self.scan ≡ row last.rowid last.bytes (left_in content known.borrow-next.new) =
+            rw known.in-Row.is at known.next.ensures.rows content fits in
+        rows content (known.next.ensures.earlier content fits) ∙ ap (then_rows added) one
+        ∙ sym (then_one added last (left_in content known.borrow-next.new)))

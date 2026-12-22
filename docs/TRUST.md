@@ -12,36 +12,53 @@ This page says how far you can trust the library in an app, step by step from th
 | Intermediate code against the contracts | Rattle's prover, which checks every proof with AnTT | **Proven** |
 | Intermediate code to an x86-64 Linux program | Rattle's compiler | **Proven**, down to the machine code. The comparison in Docker uses it, but phones can't. |
 | Intermediate code to C | `tools/translate`, written for this project | Tested |
-| C to arm64, and to x86-64 for Android | clang, from Android's NDK or Xcode | Assumed, as in any app with C code |
+| C to each phone's processor | clang, from Android's NDK or Xcode | Assumed, as in any app with C code |
 | C functions around the proven ones | `tools/translate/exports.py`, from the header `sqlite4.h` | Tested |
-| Kotlin and Swift around the C functions | `apps/android`, `apps/ios` | Tested |
+| Dart around the C functions | `packages/sqlite4` | Tested |
 
 ## Proven
 
 - **No undefined behaviour.** The Rattle code never reads or writes outside its memory, whatever bytes it gets. It never uses memory after freeing it, and never overflows a number.
 - **It always ends and never panics,** unless memory or the stack runs out.
-- **Reading and writing are right.** Integers and rows are read and written exactly as the specification says, and what was written reads back as the same value.
+- **Reading and writing integers and rows is right.** Both follow the specification exactly, and what was written reads back as the same value.
+- **Reading a table is right.** For any file, even a damaged one, the code gives exactly the rows that the specification defines, in the right order. Then it says whether that was the end of the table or damage.
 - **So are the functions behind the C interface.** Each one is proven for all arguments. None of them has conditions that a caller could break without noticing, apart from the duties below.
 
-A proof is only as good as its specification. Ours are the folders `crates/*/specs`, 158 lines without comments, and the contracts in the source. The planted bugs check that the prover refuses wrong code.
+A proof is only as good as its specification. Ours are the folders `crates/*/specs`, 531 lines without comments, and the contracts in the source. The planted bugs check that the prover refuses wrong code.
+
+### What the proof about files means
+
+A proof can't know what is in a file, only what the system answered. So the claim is about every content that fits those answers. If the system tells the truth and nobody writes to the file meanwhile, then the file's real content is one of them, which is proven too (`crates/vfs/lemmas/Honest.antt`). It means nothing if something else changes the file during the read.
+
+These parts are proven safe and always come to an end, but whether their answers are right is only tested:
+
+- **Opening a database by its path,** with the check for a journal or a log beside it (`crates/vfs/src/path.rt`, `crates/database/src/path.rt`)
+- **Reading a `CREATE TABLE` statement** (`crates/sql_parse`)
+
+Asking the system for a file may take forever, for example with a file that is a pipe. So "always ends" is about everything except the system's own calls.
 
 ## Tested
 
-**That the specification is SQLite's.** Every platform compares two million answers with SQLite 3.55.0. So far that is the Mac, a simulator and an emulator, and no real phone.
+**That the specification is SQLite's.** Every platform compares its answers with SQLite 3.55.0: two million about integers and rows, and the tables of thousands of databases, of which most are damaged. The SQL reader is compared on over a million texts, and each platform compares the columns of 48,000 tables. Both include all statements in SQLite's own tests.
+
+**Which platforms.** The Mac, the iOS simulator and the Android emulator, all with this Mac's arm64 processor. The Android libraries for x86-64, 32-bit x86 and 32-bit ARM run in a Linux container, on emulated processors. No real phone so far, and the library for the x86-64 iOS simulator has only been built.
 
 **The translator to C.** Rattle's own compiler is the judge, since its x86-64 output is proven:
 
-- A test program prints what each part of the language does with values that are easy to get wrong. Its 65,450 lines have to be the same from Rattle's compiler and from our C.
+- A test program prints what each part of the language does with values that are easy to get wrong. Its 65,450 lines have to be the same from Rattle's compiler and from our C, on the Mac and as Android's code for x86-64, 32-bit x86 and 32-bit ARM.
 - The library may only use parts of the language that such a comparison has run. A script checks this, and the translator refuses what it doesn't know.
-- 29 mistakes planted in the translator, and 15 around the C library, are all noticed.
+- 29 mistakes planted in the translator, and 26 around the C library, are all noticed.
 - One build stops wherever the C does something that a proof rules out. It runs the same comparisons.
 
-**Threads.** Threads that the app starts give their memory back when they end. The test runs 48,000 of them and would notice if each left 80 bytes. The thread sanitizer finds no race.
+**The Dart code.** It reads random databases and has to give the same values as SQLite's own shell, in each text encoding and with columns that were added later.
+
+**Threads.** Threads that the app starts give their memory back when they end. The test runs 48,000 of them and would notice if each left 80 bytes. On 32-bit ARM it can only notice large leaks, because the emulator itself keeps over 20 KB for each thread. The thread sanitizer finds no race.
 
 ## Assumed
 
 - **The tools:** AnTT's checker, Rattle's front end and its definitions, and clang. Rattle is an unmaintained research preview, and its authors advise against production use.
 - **Memory pages.** The proofs are about pages of 4 KiB, and many phones have 16 KiB. The library gives memory back only in the pieces that it got from the system, which works with any size. If it ever did otherwise, it would end the program instead of going on.
+- **32-bit processors.** The proofs are about 64-bit numbers. The translated code keeps counting with them everywhere, and only shortens an address at the moment when it uses it.
 - **The order of memory accesses between threads.** The proofs use C's rules for `acquire` and `release`, not the stricter ones of x86. The translation keeps the order of each operation, so the proofs also fit arm64.
 - **The system** runs the library's cleanup when a thread ends, in the way that it does for C++.
 
@@ -51,15 +68,29 @@ No proof sees the app. `sqlite4.h` lists what it has to keep to:
 
 - Pointers point to as many bytes as their size says, and nobody changes those bytes during a call.
 - A row borrows texts and blobs, so they stay in place until the row is cleared, read again or freed.
-- Only one thread at a time uses a row.
+- Only one thread at a time uses a row, a database or what was read from it.
+- Nothing writes to a database file while it is open here.
 
-The Kotlin and Swift code in `apps/` keeps to these duties by itself. It works on copies that no other code can reach, so an app that uses it doesn't have to think about them.
+The Dart package keeps to all but the last one by itself, and so does the Kotlin and Swift code in `apps/`. They work on copies that no other code can reach.
 
 ## No promise
 
 - **Running out of memory ends the program.** SQLite reports an error instead.
 - **Speed and memory use** are measured, not proven.
-- **Files and crashes.** Nothing reads or writes a database file before Phase 3, and crash safety comes with Phase 7.
+- **Writing files.** Nothing writes to a database file yet. Crash safety comes with Phase 7.
+
+## Where it differs from SQLite
+
+All of these are on purpose. The first two can matter in practice.
+
+- **It reads whole rows.** SQLite reads a row only as far as the wanted columns reach. So it's faster if large blobs come last and nobody wants them, and it doesn't notice damage in parts that it skips.
+- **It refuses a database with a write-ahead log or an unfinished journal beside it.** SQLite would read the log or take back the change.
+- **A row that ends inside the first number of its header** is damaged here. SQLite goes on with the bytes behind the row, so its answer depends on what lies there.
+- **A cell that runs into the bytes reserved at the end of a page** is damaged here. SQLite has two opinions on that, depending on how it gets there.
+- **A row whose header is longer than 98,307 bytes** is read here and is damaged for SQLite, which never writes such rows.
+- **A row that claims to be longer than SQLite's limit** is damaged here. SQLite says "string or blob too big".
+- **A default such as `(5 IS NULL)`** counts as an expression here, and SQLite works it out while it reads the statement.
+- **A default that is a real number in a `TEXT` column** can differ in its 17th digit in the Dart package, where SQLite's own digit isn't exact.
 
 ## Why x86-64 isn't built by Rattle's own compiler
 

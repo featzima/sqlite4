@@ -1,0 +1,7 @@
+.dart_tool/
+pubspec.lock
+
+# tool/build.sh makes these from native/sqlite4.c
+/native/android/
+/native/ios/
+/native/ios_simulator/

@@ -5,47 +5,83 @@ use bytes::read_number;
 
 ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
 ghost { from Rattle.core.specs.Numbers.Int use signed };
+ghost { from Rattle.rowcodec.types use Value };
+
+/// Takes values one after the other.
+pub trait Values<'a> {
+    /// Whether it has just these values.
+    ghost has: { Self → List Value → Type 0 };
+
+    fn add(&mut self, value: Value<'a>)
+        ensures { (row : List Value) → has self.old row → has self.new (row ++ [ value ]) };
+}
+
+impl<'a> Values<'a> for Vec<Value<'a>> {
+    ghost has = { λ it row. it ≡ row };
+
+    #[inline]
+    fn add(&mut self, value: Value<'a>) {
+        self.push(value);
+    }
+}
 
 /// Reads the first `wanted` columns of a record into `row`, or all if there are fewer. `false` if they are damaged.
 pub fn read<'a>(record: &'a [u8], wanted: usize, row: &mut Vec<Value<'a>>) -> bool
     ensures { specs.decode wanted record.now ≡ cond result (Some row.new) None }
 {
     row.clear();
+    match read_to(record, wanted, row) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// The same for anything that takes values, and says how many it gave. If a column is damaged, it gave those before it.
+pub fn read_to<'a, V: Values<'a>>(record: &'a [u8], wanted: usize, row: &mut V) -> Option<usize>
+    ensures {
+        (old : List Value) → V-Values.has row.old old →
+          (added : List Value) × V-Values.has row.new (old ++ added)
+          × specs.IsAll added (specs.decode wanted record.now) result
+    }
+{
     let Some((size, start)) = varint::read(record) else {
-        return false;
+        return None;
     };
     if size == 0 {
-        return true;
+        return Some(0);
     }
     if size > record.len() as u64 || size <= start as u64 {
-        return false;
+        return None;
     }
     let (head, contents) = record.split_at(size as usize);
     read_columns(&head[start..], contents, wanted, row)
 }
 
-fn read_columns<'a>(header: &'a [u8], contents: &'a [u8], wanted: usize, row: &mut Vec<Value<'a>>) -> bool
-    requires { row.old ≡ [] }
-    ensures { specs.columns wanted header.now contents.now ≡ cond result (Some row.new) None }
+fn read_columns<'a, V: Values<'a>>(header: &'a [u8], contents: &'a [u8], wanted: usize, row: &mut V) -> Option<usize>
+    ensures {
+        (old : List Value) → V-Values.has row.old old →
+          (added : List Value) × V-Values.has row.new (old ++ added)
+          × specs.IsAll added (specs.columns wanted header.now contents.now) result
+    }
 {
     let mut header = header;
     let mut contents = contents;
     let mut left = wanted;
     while left > 0 && !header.is_empty() {
         let Some((kind, used)) = varint::read(header) else {
-            return false;
+            return None;
         };
         let size = content_size(kind);
         if size > contents.len() as u64 {
-            return false;
+            return None;
         }
         let (content, rest) = contents.split_at(size as usize);
-        row.push(value(kind, content));
+        row.add(value(kind, content));
         header = &header[used..];
         contents = rest;
         left -= 1;
     }
-    !header.is_empty() || contents.is_empty()
+    if header.is_empty() && !contents.is_empty() { None } else { Some(wanted - left) }
 }
 
 fn value(kind: u64, content: &[u8]) -> Value<'_>

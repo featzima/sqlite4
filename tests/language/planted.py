@@ -32,8 +32,7 @@ MISTAKES = [
     ("a nested field is at its inner offset", "plain", TO_C, "                offset += by\n", "                offset = by\n"),
     ("elements stand as far apart as they are aligned", "plain", TO_C,
      "self.operand(projection[1])[0]} * {self.layout(ty).size}u)\"\n            elif", "self.operand(projection[1])[0]} * {self.layout(ty).align}u)\"\n            elif"),
-    ("a static's second pointer is its first", "plain", TO_C, 'values.append(f"(const void *){pointers[offset]}")',
-     'values.append(f"(const void *){pointers[min(pointers)]}")'),
+    ("a static's second pointer is its first", "plain", TO_C, "values.append(as_word(pointers[offset]))", "values.append(as_word(pointers[min(pointers)]))"),
     ("a trait object calls the next method", "plain", RUNTIME, "[-1] + index]", "[-1] + index + 1]"),
     ("an array is only half filled", "plain", TO_C, "CONVERT(u8, {self.c(element)}, {value}), {ty[2]}ull", "CONVERT(u8, {self.c(element)}, {value}), {ty[2] // 2}ull"),
     ("fetch_add gives the new number", "plain", TO_C, 'f"__atomic_fetch_{change[operator[0]]}(', 'f"__atomic_{change[operator[0]]}_fetch('),
@@ -49,9 +48,9 @@ MISTAKES = [
     ("two bytes aren't swapped", "plain", RUNTIME, "return __builtin_bswap16(a);", "return a;"),
     ("a float is rounded up in place of down", "plain", RUNTIME, "return __builtin_floor##S(a);", "return __builtin_ceil##S(a);"),
     ("a float at the limit doesn't saturate", "plain", RUNTIME, "if (a >= limit) return MOST(T);", "if (a > limit) return MOST(T);"),
-    ("overlapping bytes are copied as if they didn't", "checked", RUNTIME, "memmove(to, from, size)", "memcpy(to, from, size)"),
+    ("overlapping bytes are copied as if they didn't", "checked", RUNTIME, "memmove(REAL(to), REAL(from), size)", "memcpy(REAL(to), REAL(from), size)"),
     ("a block that moves loses its second half", "plain", RUNTIME, "size < new_size ? size : new_size", "size / 2"),
-    ("bytes compare as signed numbers", "plain", RUNTIME, "int order = memcmp(a, b, size);",
+    ("bytes compare as signed numbers", "plain", RUNTIME, "int order = memcmp(REAL(a), REAL(b), size);",
      "int order = 0; for (u64 i = 0; i < size && !order; i++) order = (i8)a[i] - (i8)b[i];"),
 ]
 

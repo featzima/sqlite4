@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "database",
+    deps = [
+        "//crates/btree",
+        "//crates/page",
+        "//crates/pager",
+        "//crates/vfs",
+        "@rattle//library/std",
+    ],
+)

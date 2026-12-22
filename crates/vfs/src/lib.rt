@@ -1,0 +1,73 @@
+//! All access to files. What the calls say about a file's content is in specs/Lib.antt.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+pub mod path;
+
+use std::fs::logged::Logged;
+use std::io::ErrorKind;
+
+ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn };
+
+/// A file whose program allows it to be read at any place.
+#[derive(Drop)]
+#[keyed_by(Logged)]
+pub struct Reader<F: Logged> {
+    file: F,
+    ghost may: { MayGoOn F-Logged.allows (F-Logged.file file).session (specs.IsReading (F-Logged.file file).descriptor) },
+}
+
+impl<F: Logged> Reader<F> {
+    pub fn new(file: F) -> Reader<F>
+        requires { MayGoOn F-Logged.allows (F-Logged.file file).session (specs.IsReading (F-Logged.file file).descriptor) }
+        ensures { result.file ≡ file }
+    {
+        Reader { file }
+    }
+
+    /// How many bytes the file has, or None if the system doesn't say.
+    pub fn size(&mut self) -> Option<usize>
+        ensures earlier {
+            (content : List ℕ) → specs.Fits (F-Logged.file self.new.file) content → specs.Fits (F-Logged.file self.old.file) content
+        }
+        ensures size {
+            (content : List ℕ) (size : ℕ) → specs.Fits (F-Logged.file self.new.file) content → result ≡ Some size
+            → size ≡ length content
+        }
+    {
+        match Logged::metadata(&mut self.file) {
+            Ok(about) => Some(about.len() as usize),
+            Err(_) => None,
+        }
+    }
+
+    /// Fills the buffer from an offset on, with zeros for what is behind the end of the file. `false` if it can't be read.
+    pub fn fill(&mut self, buffer: &mut [u8], offset: usize) -> bool
+        requires { offset + length buffer.old < 2 ^ 64 }
+        ensures earlier {
+            (content : List ℕ) → specs.Fits (F-Logged.file self.new.file) content → specs.Fits (F-Logged.file self.old.file) content
+        }
+        ensures bytes {
+            (content : List ℕ) → specs.Fits (F-Logged.file self.new.file) content → result ≡ true
+            → buffer.new ≡ specs.bytes_at offset (length buffer.old) content
+        }
+    {
+        let mut done = 0;
+        while done < buffer.len() {
+            match self.file.read_at(&mut buffer[done..], offset + done) {
+                Ok(0) => {
+                    buffer[done..].fill(0);
+                    return true;
+                }
+                Ok(count) => done += count,
+                Err(error) => {
+                    if error.kind() != ErrorKind::Interrupted {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}

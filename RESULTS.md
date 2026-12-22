@@ -177,3 +177,81 @@ Counted as in Phase 1, without blank lines and comments.
 | Translator, with its C part | 1,761 |
 | Tests of the translator | 1,112 |
 | Kotlin and Swift bindings, with the C that Kotlin needs | 250 |
+
+## Phase 3: reading whole tables
+
+Measured on 22 December 2026 on the same Mac. The code now opens a database file, walks through the B-tree of a table and gives its rows. It also reads `CREATE TABLE` statements, to know the columns. On top of it there is a first Dart package, [packages/sqlite4](packages/sqlite4), which lists and reads the tables of a database on Android and iOS.
+
+| Check | Result |
+|---|---|
+| Proofs | All crates and test programs are proven. No axioms, and nothing is marked unproved. |
+| Planted bugs | 125 of 125 refused, 76 of them new. 11 harmless edits still prove. |
+| Same tables as SQLite | 10,877 database files, no difference in 691,851 lines of output. 10,461 of them come from SQLite's own tests with damaged files. The others are new, with every page size from 512 to 65,536 bytes, and most of them are damaged too. |
+| The same on phones | Each file read in three ways through the C library, no difference. This ran in the iOS simulator, in the Android emulator, and in the Linux container with the libraries for Android's three other processors. |
+| Same reading of SQL | 1,099,304 texts split into the same words, and the same columns for 539,562 tables |
+| Journals, logs and links beside a file | 21 cases, always SQLite's decision |
+| Speed | 0.97 of SQLite's time for whole records on the Mac, and 0.92 for all values through the C library. On Android 0.98 and 0.86. Gate 2: met |
+| Dart package | 82 tests, most of them against SQLite's own shell, and 4 in the example app on the iOS simulator |
+
+### What is proven
+
+- **Exactly the right rows.** Reading a table gives the rows that the specification defines, in their order, and then says whether the table ended there or is damaged.
+- **It always ends and never crashes,** whatever is in the file: pages that point back to themselves, chains without an end, wrong counts and wrong places.
+- **The cache can't be seen.** The specification knows only the file. That the code keeps 512 pages in memory changes no answer.
+
+A proof can't look into a file. It is about every content that fits what the system answered, and a second proof shows that the real content is one of them if the system tells the truth.
+
+Two parts are proven safe, but their answers are only tested, as planned for SQL: reading `CREATE TABLE`, and looking for a journal or a log beside the file.
+
+### Speed
+
+Processor time against SQLite, both built by clang for arm64. The database has 50 MB, and each run opens it anew. *Records* are the raw bytes of each row. *Values* are all columns, read through the public functions, as an app does it.
+
+| Ours / SQLite | Records, Mac | Values, Mac | Records, Android | Values, Android |
+|---|---|---|---|---|
+| 200,000 people, 6 columns | 0.95 | 0.75 | 0.92 | 0.69 |
+| 30,000 texts of 200 to 900 letters | 0.94 | 0.90 | 0.88 | 0.84 |
+| 300,000 rows of integers | 0.88 | 0.77 | 0.91 | 0.70 |
+| 300 blobs of 10 to 60 KB | 1.13 | 1.35 | 1.24 | 1.35 |
+| **Overall (geometric mean)** | **0.97** | **0.92** | **0.98** | **0.86** |
+
+Median of 9 runs. In the x86-64 container, records take 1.01 of SQLite's time.
+
+- **Many small rows are the strong side,** since one call gives a whole batch of them. SQLite needs a call for each value.
+- **Large blobs are the weak side.** SQLite reads their pages straight into the row. Ours takes them through its cache, and then copies the value from the row into the batch.
+- **Skipping columns is missing.** If a table ends with large blobs and nobody wants them, SQLite doesn't read them, and ours does. It then takes about 7 times as long. This is planned for the SQL phases, which know what a query needs.
+
+In Dart, against the popular package [sqlite3](https://pub.dev/packages/sqlite3) with the same SQLite 3.55.0, reading all values on the Mac:
+
+| | sqlite4 | sqlite3 | Ours / sqlite3 |
+|---|---|---|---|
+| 200,000 people, 6 columns | 35 ms | 80 ms | 0.44 |
+| 30,000 texts of 200 to 900 letters | 13 ms | 18 ms | 0.72 |
+| 300,000 rows of integers | 17 ms | 63 ms | 0.28 |
+| 300 blobs of 10 to 60 KB | 2.7 ms | 1.8 ms | 1.46 |
+
+This compares only what ours can do. The package `sqlite3` runs any SQL.
+
+### Worth knowing
+
+- **Proven safe doesn't mean right.** The SQL reader had passed its proof of safety, and the first comparison with SQLite still found a wrong answer. This is why everything that is only proven safe gets the largest tests.
+- **SQLite doesn't always agree with itself** on damaged files. Its answer can depend on which way it takes through a file, or on what lies in memory behind a row. [docs/TRUST.md](docs/TRUST.md#where-it-differs-from-sqlite) lists each case in which ours decides differently.
+- **32-bit processors are covered too.** The proofs are about 64-bit numbers, and the translated code keeps counting with them. The libraries for 32-bit x86 and ARM pass the same comparisons, on emulated processors.
+- **Android's own C library has a bug on 32-bit ARM.** Its `fmaf`, which multiplies and adds with a single rounding, gives a wrong last digit in some halfway cases. The translator's test noticed it. Our library doesn't use this operation, and the translator now has its own version.
+- **Our own translator stays.** I searched for a ready one again and tried the best find, the C generator of [irvinebroque/rattle](https://github.com/irvinebroque/rattle). Its answers were right, and its code took 1.35 times SQLite's time where ours took 1.33. But it stopped at one construct of our test program, and it can't build libraries for phones yet. The others lack iOS, 32-bit processors or a licence that suits apps.
+
+### What changes in the plan
+
+The goal is now a package on pub.dev, instead of plain libraries at the end. So each phase from now on adds to the Dart package, and what Phase 15 was to deliver exists already in small. The order of the other phases stays.
+
+### Effort
+
+| | Lines |
+|---|---|
+| Code | 1,642 |
+| Contracts in the code | 336 |
+| Specification | 373 |
+| Lemmas and proofs | 2,041 |
+| Dart package, without tests and example | 480 |
+
+The six new storage crates alone have 2.6 lines of proof for each line of code, after 3.2 in Phase 1. The SQL reader is 775 lines of the code and needs few proofs, since it claims only safety.

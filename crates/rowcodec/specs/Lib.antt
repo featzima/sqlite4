@@ -10,7 +10,7 @@ from Rattle.core.specs.Numbers.Int use signed, unsigned
 from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
 from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, pos, take, ℤ, ◌++◌, ◌∷◌
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, pos, take, ℤ, ◌++◌, ◌∷◌, ◌≡◌
 from RattleIntegers.Integer use negsuc
 
 -- ---- Types
@@ -70,6 +70,11 @@ decode wanted bytes =
                 (cond (leb header.0 header.1) None
                     (columns wanted (drop header.1 (take header.0 bytes)) (drop header.0 bytes))))
     ]
+
+-- Whether a function gave these columns, and how many. It says None if they are damaged.
+abbrev pub IsAll : (given : List Value) → Option (List Value) → (count : Option ℕ) → Type 0
+IsAll given row (Some count) = (row ≡ Some given) × (count ≡ length given)
+IsAll given row None = row ≡ None
 
 -- ---- Writing
 

@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.database.crate.given use impl-Database-F-read-given
+from Rattle.database.specs use left_in, rows_in, then_rows
+from Rattle.database.types use Row
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.vfs.specs use Fits
+from RattleGenerated.Prelude use List, ℕ, ◌++◌, ◌≡◌
+
+-- The rows that were read, and then what the scan still has to give, are the table's.
+abbrev pub impl-Database-F-read {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → (g : _) → impl-Database-F-read-given {𝓁, _} g
+impl-Database-F-read g = record {
+  loop-self = λ now.
+    (added : List Row) × (now.rows.old ≡ now.args.rows.old ++ added)
+    × ((content : List ℕ) → Fits (g.F-Logged.file now.self.old.pager.reader.file) content
+      → rows_in content now.args.root ≡ then_rows added (left_in content now.scan));
+}

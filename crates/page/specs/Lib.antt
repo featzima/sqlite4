@@ -1,0 +1,142 @@
+-- The pages of a SQLite database, from "Database File Format" in https://www.sqlite.org/fileformat2.html. Where that
+-- says nothing about a damaged file, this follows what SQLite 3.55.0 does.
+
+pub mod Lemmas
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.page.types use Cell, Damaged, Layout, Node, NotADatabase, Problem
+from Rattle.varint.specs use varint
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, leb, ltb, not, take, true, ◌&&◌, ◌||◌, ◌∷◌
+from native.List use get_or
+
+-- The number in the `size` bytes at `start`, the highest first.
+abbrev pub number_at : (size start : ℕ) → List ℕ → ℕ
+number_at size start bytes = of_big_endian (take size (drop start bytes))
+
+abbrev pub byte_at : (start : ℕ) → List ℕ → ℕ
+byte_at start bytes = get_or bytes start 0
+
+-- ---- The header of the file
+
+-- Whether these bytes stand at `start`.
+abbrev pub has : List ℕ → (start : ℕ) (expected : List ℕ) → Bool
+has _ _ [] = true
+has bytes start (byte ∷ rest) = eqb (byte_at start bytes) byte && has bytes (start + 1) rest
+
+-- "SQLite format 3" and a zero, the version that is needed to read the file, and three sizes that never vary
+abbrev pub is_database : (header : List ℕ) → Bool
+is_database header =
+    has header 0 [ 83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0 ]
+        && leb (byte_at 19 header) 2 && has header 21 [ 64, 32, 32 ]
+
+abbrev pub is_page_size : ℕ → Bool
+is_page_size size =
+    eqb size 512 || eqb size 1024 || eqb size 2048 || eqb size 4096 || eqb size 8192 || eqb size 16384 || eqb size 32768
+        || eqb size 65536
+
+abbrev pub page_size : (header : List ℕ) → ℕ
+page_size header = byte_at 16 header * 256 + byte_at 17 header * 65536
+
+-- How many pages a file of `size` bytes has. The last one may be cut off.
+abbrev pub pages : (page_size size : ℕ) → ℕ
+pages page_size size = (size - 1) / page_size + 1
+
+-- The header has that number too. It isn't valid if it is 0, or if the version of the file (at byte 24) isn't the one
+-- that it was written for (at byte 92).
+abbrev pub page_count : (header : List ℕ) (size : ℕ) → ℕ
+page_count header size =
+    cond (eqb (number_at 4 28 header) 0 || not (eqb (number_at 4 24 header) (number_at 4 92 header)))
+        (pages (page_size header) size) (number_at 4 28 header)
+
+-- What the first 100 bytes of a file say about its pages. `size` is the length of the file. Zeros stand for what is
+-- past its end.
+abbrev pub layout : (header : List ℕ) (size : ℕ) → Result Layout Problem
+layout header size =
+    cond (leb size 1) (Ok (record { page_size = 4096; usable = 4096; count = 0; size = 0 }))
+    (cond (not (is_database header && is_page_size (page_size header))) (Err NotADatabase)
+    (cond (ltb (pages (page_size header) size) (page_count header size) || leb (2 ^ 32) (page_count header size))
+        (Err Damaged)
+    (cond (ltb (page_size header - byte_at 20 header) 480) (Err NotADatabase)
+        (Ok (record {
+            page_size = page_size header;
+            usable = page_size header - byte_at 20 header;
+            count = page_count header size;
+            size = size;
+        })))))
+
+-- ---- A page of a table
+
+-- The first page starts with the header of the file.
+abbrev pub node_start : (number : ℕ) → ℕ
+node_start number = cond (eqb number 1) 100 0
+
+-- The start of a page that has rows (13) or children (5). None for any other, or if it has too many cells.
+abbrev pub node : Layout → (number : ℕ) → List ℕ → Option Node
+node layout number bytes =
+    cond ((eqb (byte_at (node_start number) bytes) 13 || eqb (byte_at (node_start number) bytes) 5)
+          && leb (number_at 2 (node_start number + 3) bytes) ((layout.page_size - 8) / 6))
+        (Some (record {
+            is_leaf = eqb (byte_at (node_start number) bytes) 13;
+            count = number_at 2 (node_start number + 3) bytes;
+            places = node_start number + cond (eqb (byte_at (node_start number) bytes) 13) 8 12;
+        }))
+        None
+
+-- Where a cell starts.
+abbrev pub pointer : Layout → Node → List ℕ → (index : ℕ) → ℕ
+pointer layout node bytes index = number_at 2 (node.places + 2 * index) bytes % layout.page_size
+
+abbrev pub child_start : Layout → Node → List ℕ → (index : ℕ) → ℕ
+child_start layout node bytes index =
+    cond (ltb index node.count) (pointer layout node bytes index) (node.places - 4)
+
+-- The number of a child. There is one for each cell, and one more. 0, which no page has, if the page ends too early.
+abbrev pub child : Layout → Node → List ℕ → (index : ℕ) → ℕ
+child layout node bytes index =
+    cond (leb (child_start layout node bytes index + 4) layout.page_size)
+        (number_at 4 (child_start layout node bytes index) bytes) 0
+
+-- ---- A row
+
+-- How many bytes of a record are on its leaf. The others are on overflow pages.
+abbrev pub least_local : (usable : ℕ) → ℕ
+least_local usable = (usable - 12) * 32 / 255 - 23
+
+abbrev pub local_size : (usable size : ℕ) → ℕ
+local_size usable size =
+    cond (leb size (usable - 35)) size
+    (cond (leb (least_local usable + (size - least_local usable) % (usable - 4)) (usable - 35))
+        (least_local usable + (size - least_local usable) % (usable - 4)) (least_local usable))
+
+-- The size of a record, from an integer that took `taken` bytes. SQLite takes only seven bits of a ninth byte here, and
+-- only 32 bits of the size.
+abbrev pub record_size : (value taken : ℕ) → ℕ
+record_size value taken = cond (eqb taken 9) (value / 256 * 128 + value % 128) value % 2 ^ 32
+
+-- None if the row isn't wholly on the part of the page that SQLite uses.
+abbrev pub cell_with : Layout → (rowid size start : ℕ) → Option Cell
+cell_with layout rowid size start =
+    cond (leb (start + local_size layout.usable size) layout.usable
+          && (leb size (local_size layout.usable size)
+              || leb (start + local_size layout.usable size + 4) layout.page_size))
+        (Some (record {
+            rowid = signed 64 rowid;
+            size = size;
+            start = start;
+            local = local_size layout.usable size;
+        }))
+        None
+
+-- The row at `place`: the size of its record, its rowid, and then the record.
+abbrev pub cell : Layout → List ℕ → (place : ℕ) → Option Cell
+cell layout bytes place =
+    elim (varint (drop place bytes)) [
+      | None ↦ None
+      | Some size ↦
+        elim (varint (drop (place + size.1) bytes)) [
+          | None ↦ None
+          | Some rowid ↦ cell_with layout rowid.0 (record_size size.0 size.1) (place + size.1 + rowid.1)
+        ]
+    ]

@@ -1,0 +1,41 @@
+-- The rows of a table in a file with a given content.
+
+pub mod Lemmas
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.btree.specs use Rows, damaged, left, row, table, whole
+from Rattle.btree.types use Damaged, End, Failed, Step, Row as AtRow, scan-Scan as Scan
+from Rattle.database.types use Row
+from Rattle.page.specs use number_at
+from Rattle.page.types use Layout, Problem
+from RattleGenerated.Prelude use Err, List, Ok, Result, [], ⊤, ◌++◌, ◌∷◌, ◌≡◌
+
+pub from Rattle.btree.specs use Gives
+pub from Rattle.pager.specs use disk, layout_of
+
+-- The numbers that are in the first page from byte 36 on.
+abbrev pub header_number : (disk : ℕ → List ℕ) → (which : ℕ) → ℕ
+header_number disk which = number_at 4 (36 + 4 * which) (disk 1)
+
+-- What the reference finds. A file that is no database has no table.
+abbrev pub rows_in : (content : List ℕ) (root : ℕ) → Rows
+rows_in content root =
+    elim (layout_of content) [
+      | Ok layout ↦ table layout (disk layout.page_size content) root
+      | Err _ ↦ damaged
+    ]
+
+-- What a scan still has to give.
+abbrev pub left_in : (content : List ℕ) → Scan → Rows
+left_in content scan =
+    left scan.layout (disk scan.layout.page_size content) scan.root scan.has_begun scan.places
+
+abbrev pub then_rows : List Row → Rows → Rows
+then_rows [] rest = rest
+then_rows (first ∷ others) rest = row first.rowid first.bytes (then_rows others rest)
+
+-- These rows were added, and then the table ended this way. If the file couldn't be read, that means nothing.
+abbrev pub HasRead : Rows → (old new : List Row) → Step → Type 0
+HasRead rows old new End = (added : List Row) × (new ≡ old ++ added) × (rows ≡ then_rows added whole)
+HasRead rows old new Damaged = (added : List Row) × (new ≡ old ++ added) × (rows ≡ then_rows added damaged)
+HasRead _ _ _ Failed = ⊤
+HasRead _ _ _ (AtRow _) = ⊥

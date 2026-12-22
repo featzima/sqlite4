@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Pages
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+pub from Rattle.pager.crate.proofs.Pages use *
+
+pub ruleset default_tactic = (auto, with_elements)

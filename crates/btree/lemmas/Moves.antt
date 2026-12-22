@@ -1,0 +1,120 @@
+-- What each move of a scan does to what is left.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use
+    Enters, GoesOn, Reads, Rows, before, child_rows, damaged, has_cells, leaf_rows, page_rows, pending, record_of, row, tree,
+    whole
+from Rattle.btree.specs.Lemmas.Pending use before-assoc, pending-last
+from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step
+from Rattle.page.specs use cell, child, node, pointer
+from Rattle.page.types use Cell, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+
+-- If the record can't be read, neither can what is left.
+pub read_failed : (rows rest : Rows) (payload : Option (List ℕ)) (step : Step) (bytes : List ℕ)
+    → Reads payload (Some step) bytes → (payload ≡ None → rows ≡ damaged) → GoesOn rows (Some step) bytes rest
+read_failed rows rest payload Damaged bytes none damages = damages none
+read_failed rows rest payload Failed bytes _ damages = tt
+read_failed rows rest payload End bytes never damages = absurd never
+read_failed rows rest payload (Row _) bytes never damages = absurd never
+
+-- Going down to a child, whose rows come before the rest.
+pub entered : (layout : Layout) (disk : ℕ → List ℕ) (levels number : ℕ) (result : Option Step) (bytes : List ℕ)
+    (rows rest new : Rows)
+    → Enters layout disk levels false number result
+    → rows ≡ before (tree levels layout disk false number) rest
+    → (result ≡ None → new ≡ before (page_rows (tree (levels - 1) layout disk false) layout disk number 0) rest)
+    → GoesOn rows result bytes new
+entered layout disk levels number None bytes rows rest new enters is after =
+    is ∙ ap (λ it. before it rest) enters ∙ sym (after refl)
+entered layout disk levels number (Some Damaged) bytes rows rest new enters is after =
+    is ∙ ap (λ it. before it rest) enters
+entered layout disk levels number (Some Failed) bytes rows rest new enters is after = tt
+entered layout disk levels number (Some End) bytes rows rest new never is after = absurd never
+entered layout disk levels number (Some (Row _)) bytes rows rest new never is after = absurd never
+
+mod _ (layout : Layout) (disk : ℕ → List ℕ) (init : List Place) (last : Place) where
+  pub no_node : node layout last.number (disk last.number) ≡ None
+      → pending 20 layout disk (init ++ [ last ]) whole ≡ damaged
+  no_node none = pending-last 20 layout disk init last whole ∙ rw none refl
+
+  mod _ (it : Node) (is_node : node layout last.number (disk last.number) ≡ Some it) where
+    pub leaf_end : it.is_leaf ≡ true → it.count ≤ last.next
+        → pending 20 layout disk (init ++ [ last ]) whole ≡ pending 20 layout disk init whole
+    leaf_end is_leaf done =
+        let none : it.count - last.next ≡ 0 = omega only done in
+        pending-last 20 layout disk init last whole ∙ rw (is_node, is_leaf, none) refl
+
+    pub no_cell : it.is_leaf ≡ true → last.next < it.count
+        → cell layout (disk last.number) (pointer layout it (disk last.number) last.next) ≡ None
+        → pending 20 layout disk (init ++ [ last ]) whole ≡ damaged
+    no_cell is_leaf more none =
+        let next : it.count - last.next ≡ suc (it.count - (last.next + 1)) = omega only more in
+        pending-last 20 layout disk init last whole ∙ rw (is_node, is_leaf, next, none) refl
+
+    pub no_record : (at : Cell) → it.is_leaf ≡ true → last.next < it.count
+        → cell layout (disk last.number) (pointer layout it (disk last.number) last.next) ≡ Some at
+        → record_of layout disk (disk last.number) at ≡ None
+        → pending 20 layout disk (init ++ [ last ]) whole ≡ damaged
+    no_record at is_leaf more is_cell none =
+        let next : it.count - last.next ≡ suc (it.count - (last.next + 1)) = omega only more in
+        pending-last 20 layout disk init last whole ∙ rw (is_node, is_leaf, next, is_cell, none) refl
+
+    pub one_row : (at : Cell) (bytes : List ℕ) → it.is_leaf ≡ true → last.next < it.count
+        → cell layout (disk last.number) (pointer layout it (disk last.number) last.next) ≡ Some at
+        → record_of layout disk (disk last.number) at ≡ Some bytes
+        → pending 20 layout disk (init ++ [ last ]) whole
+          ≡ row at.rowid bytes (pending 20 layout disk (init ++ [ record last { next = last.next + 1 } ]) whole)
+    one_row at bytes is_leaf more is_cell is_record =
+        let next : it.count - last.next ≡ suc (it.count - (last.next + 1)) = omega only more in
+        let others : Rows =
+            before (leaf_rows layout disk it (disk last.number) (it.count - (last.next + 1)) (last.next + 1))
+                (pending 20 layout disk init whole) in
+        let here : pending 20 layout disk (init ++ [ last ]) whole ≡ row at.rowid bytes others =
+            pending-last 20 layout disk init last whole ∙ rw (is_node, is_leaf, next, is_cell, is_record) refl in
+        let after : pending 20 layout disk (init ++ [ record last { next = last.next + 1 } ]) whole ≡ others =
+            pending-last 20 layout disk init (record last { next = last.next + 1 }) whole
+                ∙ rw (is_node, is_leaf) refl in
+        here ∙ sym (ap (row at.rowid bytes) after)
+
+    pub child_end : it.is_leaf ≡ false → it.count < last.next
+        → pending 20 layout disk (init ++ [ last ]) whole ≡ pending 20 layout disk init whole
+    child_end is_node_ done =
+        let none : it.count + 1 - last.next ≡ 0 = omega only done in
+        pending-last 20 layout disk init last whole ∙ rw (is_node, is_node_, none) refl
+
+    pub one_child : it.is_leaf ≡ false → last.next ≤ it.count
+        → pending 20 layout disk (init ++ [ last ]) whole
+          ≡ before (tree (20 - length init - 1) layout disk false (child layout it (disk last.number) last.next))
+              (pending 20 layout disk (init ++ [ record last { next = last.next + 1 } ]) whole)
+    one_child is_inner more =
+        let next : it.count + 1 - last.next ≡ suc (it.count + 1 - (last.next + 1)) = omega only more in
+        let rows : ℕ → Rows = tree (20 - length init - 1) layout disk false in
+        let first : Rows = rows (child layout it (disk last.number) last.next) in
+        let others : Rows =
+            child_rows rows layout it (disk last.number) (it.count + 1 - (last.next + 1)) (last.next + 1) in
+        let rest : Rows = pending 20 layout disk init whole in
+        let here : pending 20 layout disk (init ++ [ last ]) whole ≡ before (before first others) rest =
+            pending-last 20 layout disk init last whole ∙ rw (is_node, is_inner, next) refl in
+        let after : pending 20 layout disk (init ++ [ record last { next = last.next + 1 } ]) whole ≡ before others rest =
+            pending-last 20 layout disk init (record last { next = last.next + 1 }) whole
+                ∙ rw (is_node, is_inner) refl in
+        here ∙ before-assoc first others rest ∙ sym (ap (before first) after)
+
+-- A page that can't be in a tree
+pub unsound : (layout : Layout) (disk : ℕ → List ℕ) (levels : ℕ) (is_root : Bool) (number : ℕ)
+    → has_cells is_root number (node layout number (disk number)) ≡ false → tree levels layout disk is_root number ≡ damaged
+unsound layout disk zero is_root number lacks = refl
+unsound layout disk (suc levels) is_root number lacks = grind_qf lacks
+
+pub no_cells : (is_root : Bool) (number : ℕ) (it : Node)
+    → it.count ≡ 0
+    → (is_root ≡ false) ⊎ ((it.is_leaf ≡ false) × ¬ (number ≡ 1))
+    → has_cells is_root number (Some it) ≡ false
+no_cells is_root number it none why =
+    elim why [
+      | inl other ↦ grind_qf only (none, other)
+      | inr inner ↦ grind_qf only (none, inner.0, inner.1)
+    ]

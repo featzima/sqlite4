@@ -1,0 +1,106 @@
+-- One value or one row more in a batch.
+
+from Rattle.batch.specs use Adds, Has, all_bytes, all_numbers, both, bytes_of, numbers_of, row_with, values_of
+from Rattle.batch.types use Batch
+from Rattle.database.types use Row
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Null, Value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, refl, take, true, ℕ, ℤ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌
+from native.List use length-append, replicate
+from native.Nat use add_assoc
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub all_bytes-append : (first rest : List Value) → all_bytes (first ++ rest) ≡ all_bytes first ++ all_bytes rest
+all_bytes-append [] rest = refl
+all_bytes-append (value ∷ first) rest =
+    ap (λ it. bytes_of value ++ it) (all_bytes-append first rest)
+    ∙ sym (append_assoc (bytes_of value) (all_bytes first) (all_bytes rest))
+
+pub all_numbers-append : (place : ℕ) (first rest : List Value)
+    → all_numbers place (first ++ rest) ≡ all_numbers place first ++ all_numbers (place + length (all_bytes first)) rest
+all_numbers-append place [] rest = ap (λ n. all_numbers n rest) (omega)
+all_numbers-append place (value ∷ first) rest =
+    let next : ℕ = place + length (bytes_of value) in
+    let same : next + length (all_bytes first) ≡ place + length (bytes_of value ++ all_bytes first) =
+        omega only (length-append (bytes_of value) (all_bytes first)) in
+    ap (λ it. numbers_of place value ++ it)
+        (all_numbers-append next first rest ∙ ap (λ n. all_numbers next first ++ all_numbers n rest) same)
+    ∙ sym (append_assoc (numbers_of place value) (all_numbers next first)
+        (all_numbers (place + length (bytes_of value ++ all_bytes first)) rest))
+
+-- A batch gets the two numbers and the bytes of one more value.
+pub has_one_more : (old new : Batch) (values : List Value) (value : Value) → Has old values
+    → new.numbers ≡ old.numbers ++ numbers_of (length old.bytes) value → new.bytes ≡ old.bytes ++ bytes_of value
+    → Has new (values ++ [ value ])
+has_one_more old new values value has numbers bytes =
+    let place : length old.bytes ≡ 0 + length (all_bytes values) = ap length has.1 ∙ omega in
+    (numbers
+       ∙ ap (λ it. it ++ numbers_of (length old.bytes) value) has.0
+       ∙ ap (λ n. all_numbers 0 values ++ numbers_of n value) place
+       ∙ ap (λ it. all_numbers 0 values ++ it) (sym (append-nil (numbers_of (0 + length (all_bytes values)) value)))
+       ∙ sym (all_numbers-append 0 values [ value ]),
+     bytes
+       ∙ ap (λ it. it ++ bytes_of value) has.1
+       ∙ ap (λ it. all_bytes values ++ it) (sym (append-nil (bytes_of value)))
+       ∙ sym (all_bytes-append values [ value ]))
+
+pub take_front {ℓ} : {A : Type ℓ} (front rest : List A) → take (length front) (front ++ rest) ≡ front
+take_front [] rest = refl
+take_front (first ∷ front) rest = ap (λ it. first ∷ it) (take_front front rest)
+
+-- What is left of a batch if the values that came last are cut off.
+pub has_cut : (old new : Batch) (values more : List Value) → Has old values → Has new (values ++ more)
+    → (take (length old.numbers) new.numbers ≡ all_numbers 0 values) × (take (length old.bytes) new.bytes ≡ all_bytes values)
+has_cut old new values more before after =
+    let rest : List ℤ = all_numbers (0 + length (all_bytes values)) more in
+    (ap (λ n. take n new.numbers) (ap length before.0)
+       ∙ ap (take (length (all_numbers 0 values))) (after.0 ∙ all_numbers-append 0 values more)
+       ∙ take_front (all_numbers 0 values) rest,
+     ap (λ n. take n new.bytes) (ap length before.1)
+       ∙ ap (take (length (all_bytes values))) (after.1 ∙ all_bytes-append values more)
+       ∙ take_front (all_bytes values) (all_bytes more))
+
+pub nil-both : (rest : Option (List Value)) → both (Some []) rest ≡ rest
+nil-both None = refl
+nil-both (Some _) = refl
+
+pub both_assoc : (a b c : Option (List Value)) → both (both a b) c ≡ both a (both b c)
+both_assoc None _ _ = refl
+both_assoc (Some _) None _ = refl
+both_assoc (Some _) (Some _) None = refl
+both_assoc (Some a) (Some b) (Some c) = ap Some (append_assoc a b c)
+
+pub both-nil : (first : Option (List Value)) → both first (Some []) ≡ first
+both-nil None = refl
+both-nil (Some first) = ap Some (append-nil first)
+
+-- One more row at the end.
+pub values_of-one_more : (columns : ℕ) (rows : List Row) (last : Row)
+    → values_of columns (rows ++ [ last ])
+      ≡ both (values_of columns rows) (row_with columns last.rowid (decode columns last.bytes))
+values_of-one_more columns [] last =
+    let one : Option (List Value) = row_with columns last.rowid (decode columns last.bytes) in
+    both-nil one ∙ sym (nil-both one)
+values_of-one_more columns (first ∷ rows) last =
+    let one : Option (List Value) = row_with columns last.rowid (decode columns last.bytes) in
+    let head : Option (List Value) = row_with columns first.rowid (decode columns first.bytes) in
+    ap (both head) (values_of-one_more columns rows last) ∙ sym (both_assoc head (values_of columns rows) one)
+
+-- What the answer says of the row.
+pub if_added : (values : Option (List Value)) (answer : Bool) (Now : List Value → Type 0) (old : List Value)
+    → Adds values answer Now old → answer ≡ true
+    → (added : List Value) × (values ≡ Some added) × Now (old ++ added)
+if_added None answer Now old said is = absurd (cc (said.0, is))
+if_added (Some added) answer Now old said is = (added, refl, said.1)
+
+pub if_damaged : (values : Option (List Value)) (answer : Bool) (Now : List Value → Type 0) (old : List Value)
+    → Adds values answer Now old → answer ≡ false → (values ≡ None) × Now old
+if_damaged None answer Now old said is = (refl, said.1)
+if_damaged (Some added) answer Now old said is = absurd (cc (said.0, is))
+
+pub row_with-none : (columns : ℕ) (rowid : ℤ) (values : Option (List Value)) → row_with columns rowid values ≡ None
+    → values ≡ None
+row_with-none columns rowid None _ = refl
+row_with-none columns rowid (Some values) none = absurd (cc none)

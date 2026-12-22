@@ -1,0 +1,48 @@
+//! A page of a table's B-tree.
+
+use crate::{HEADER, Layout, Node, read_16, read_32};
+
+/// Reads the start of a page. None if it isn't a page of a table, or has more cells than any page can.
+#[inline]
+pub fn node(layout: &Layout, number: u32, bytes: &[u8]) -> Option<Node>
+    requires { length bytes.now ≡ layout.now.page_size }
+    ensures { result ≡ specs.node layout.now number bytes.now }
+    ensures fits {
+        (node : types.Node) → result ≡ Some node
+        → (8 ≤ node.places) × (node.places + 2 * node.count ≤ layout.now.page_size)
+    }
+{
+    let start = if number == 1 { HEADER } else { 0 };
+    let kind = bytes[start];
+    if kind != 13 && kind != 5 {
+        return None;
+    }
+    let count = read_16(bytes, start + 3);
+    if count > (layout.page_size - 8) / 6 {
+        return None;
+    }
+    let is_leaf = kind == 13;
+    Some(Node { is_leaf, count, places: if is_leaf { start + 8 } else { start + 12 } })
+}
+
+/// Where a cell starts. Like SQLite, this ignores the bits that no place on the page needs.
+#[inline]
+pub fn pointer(layout: &Layout, node: &Node, bytes: &[u8], index: usize) -> usize
+    requires { length bytes.now ≡ layout.now.page_size }
+    requires index { node.now.places + 2 * index + 2 ≤ layout.now.page_size }
+    ensures { result ≡ specs.pointer layout.now node.now bytes.now index }
+    ensures fits { result < layout.now.page_size }
+{
+    let place = read_16(bytes, node.places + 2 * index);
+    if place < layout.page_size { place } else { place % layout.page_size }
+}
+
+/// The number of a child. The last one stands in front of the cells' places. 0 if the page ends too early.
+pub fn child(layout: &Layout, node: &Node, bytes: &[u8], index: usize) -> u32
+    requires { length bytes.now ≡ layout.now.page_size }
+    requires node { (4 ≤ node.now.places) × (node.now.places + 2 * node.now.count ≤ layout.now.page_size) }
+    ensures { result ≡ specs.child layout.now node.now bytes.now index }
+{
+    let start = if index < node.count { pointer(layout, node, bytes, index) } else { node.places - 4 };
+    if start + 4 <= layout.page_size { read_32(bytes, start) } else { 0 }
+}

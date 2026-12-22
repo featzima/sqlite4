@@ -1,0 +1,18 @@
+name: sqlite4_bench
+description: Compares the speed of the Dart package with that of the package sqlite3.
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  sqlite3: ^3.9.3
+  sqlite4:
+    path: ../../packages/sqlite4
+
+# The same SQLite 3.55.0 as in the other comparisons, compiled here with the options of the package sqlite3
+hooks:
+  user_defines:
+    sqlite3:
+      source: source
+      path: ../../build/downloads/amalgamation/sqlite-amalgamation-3550000/sqlite3.c

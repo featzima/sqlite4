@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.std.specs.System.Fs.Clauses use no_claim
+from Rattle.tables.crate.given use roots-given, rows-given, time-given
+from RattleGenerated.Prelude use ⊤
+
+-- This program claims nothing of its system calls.
+abbrev pub roots {𝓁} : roots-given {𝓁, _}
+roots = record { File-ghosts = record { allows = no_claim }; loop-root = λ _. ⊤; loop-database = λ _. ⊤ }
+
+abbrev pub rows {𝓁} : rows-given {𝓁, _}
+rows = record { File-ghosts = record { allows = no_claim }; loop-root = λ _. ⊤; loop-row = λ _. ⊤ }
+
+abbrev pub time {𝓁} : time-given {𝓁, _}
+time = record { File-ghosts = record { allows = no_claim }; loop-file = λ _. ⊤; loop-database = λ _. ⊤ }

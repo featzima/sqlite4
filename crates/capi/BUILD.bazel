@@ -6,9 +6,13 @@ exports_files(["sqlite4.h"])
 rattle_library(
     name = "capi",
     deps = [
+        "//crates/batch",
         "//crates/bytes",
+        "//crates/database",
         "//crates/rowcodec",
+        "//crates/sql_parse",
         "//crates/varint",
+        "//crates/vfs",
         "@rattle//library/std",
     ],
 )

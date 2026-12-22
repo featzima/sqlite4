@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Rows
+pub mod Values
+
+pub from Rattle.batch.crate.proofs.Rows use *
+pub from Rattle.batch.crate.proofs.Values use *
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+
+pub ruleset default_tactic = (auto, with_elements)

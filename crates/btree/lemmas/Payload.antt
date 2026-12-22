@@ -1,0 +1,34 @@
+-- A record that overflows its page, one overflow page at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use append, is_page, overflow, reaches
+from Rattle.page.specs use number_at
+from Rattle.page.types use Layout
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, eqb, false, min, refl, take, true, ◌&&◌, ◌++◌, ◌≡◌
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub append-append : (a b : List ℕ) (rest : Option (List ℕ)) → append a (append b rest) ≡ append (a ++ b) rest
+append-append a b None = refl
+append-append a b (Some rest) = ap Some (sym (append_assoc a b rest))
+
+pub no_more_pages : (most : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (number : ℕ) → overflow most layout disk 0 number ≡ Some []
+no_more_pages zero layout disk number = refl
+no_more_pages (suc most) layout disk number = refl
+
+pub one_more_page : (most : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (size number part : ℕ) (buffer : List ℕ)
+    → 0 < size → size ≤ most → 480 ≤ layout.usable → part ≡ min size (layout.usable - 4)
+    → is_page layout number ≡ true → reaches layout number (4 + part) ≡ true
+    → (fewer : ℕ) × (size - part ≤ fewer)
+      × (append buffer (overflow most layout disk size number)
+        ≡ append (buffer ++ take part (drop 4 (disk number)))
+            (overflow fewer layout disk (size - part) (number_at 4 0 (disk number))))
+one_more_page zero layout disk size number part buffer some enough wide is there within = absurd (omega (some, enough))
+one_more_page (suc most) layout disk size number part buffer some enough wide is there within =
+    let not_none : eqb size 0 ≡ false = grind only some in
+    let least : 0 < part = grind only (some, wide, is) in
+    let step : overflow (suc most) layout disk size number
+            ≡ append (take part (drop 4 (disk number))) (overflow most layout disk (size - part) (number_at 4 0 (disk number))) =
+        rw (not_none, there, ← is, within) refl in
+    (most, omega only (enough, least), ap (append buffer) step ∙ append-append buffer (take part (drop 4 (disk number))) _)

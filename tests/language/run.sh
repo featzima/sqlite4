@@ -4,7 +4,7 @@
 # Rattle's own compiler is the judge, since proofs cover it down to the machine code. This folder's program prints
 # what each part of the language does on values that are easy to get wrong. The official x86-64 build and our native
 # ones have to print the same. The programs NAME of tests/ and the C library may only use what one of the compared runs
-# has reached. First run: tools/native.sh language codec calls NAME..., then tools/library.sh macos
+# has reached. First run: tools/native.sh language codec tables sql calls NAME..., then tools/library.sh macos
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
@@ -62,7 +62,7 @@ same_ends() {
 # Mistakes in the translator are noticed.
 planted() { python3 tests/language/planted.py build/mir/language.mir "$work/official" "$work/official-threads"; }
 
-# codec's own runs count too, since tests/codec compares them with SQLite's.
+# Runs of codec, tables and sql count too, since their tests compare them with SQLite's. So do those of the C library.
 codec_uses() {
   local kind
   for kind in read-varints write-varints read-rows write-rows; do
@@ -70,7 +70,24 @@ codec_uses() {
   done
 }
 
-parts=(same_text same_ends planted codec_uses) running=() failed=0
+tables_uses() {
+  local sqlite=build/sqlite/arm64 library=build/library/macos/codec-uses files=$work/databases
+  python3 -I tests/tables/databases.py made "$files" uses 1024 $sqlite/sqlite3
+  RT_USED="$work/tables.used" build/native/tables-uses roots "$files"/*.db > /dev/null
+  RT_USED="$work/tables.used" python3 -I tests/tables/beside.py build/native/tables-uses $sqlite/tables $sqlite/sqlite3 rows
+  RT_USED="$work/library.used" $library values 5 3000 "$files"/*.db > /dev/null
+  RT_USED="$work/library.used" python3 -I tests/tables/beside.py $library $sqlite/tables $sqlite/sqlite3 show 5 300
+}
+
+sql_uses() {
+  python3 -I tests/sql/texts.py tokens "$work/tokens" uses 20000
+  RT_USED="$work/sql.used" build/native/sql-uses tokens "$work/tokens" > /dev/null
+  python3 -I tests/sql/texts.py tables "$work/tables" uses 20000
+  build/sqlite/arm64/sql columns "$work/tables" "$work/stored" > /dev/null
+  RT_USED="$work/library-columns.used" build/library/macos/codec-uses columns "$work/stored" > /dev/null
+}
+
+parts=(same_text same_ends planted codec_uses tables_uses sql_uses) running=() failed=0
 for part in "${parts[@]}"; do $part > "$work/$part.report" 2>&1 & running+=($!); done
 for i in "${!parts[@]}"; do
   wait "${running[i]}" || { failed=1; echo "FAILED: ${parts[i]}"; }
@@ -80,7 +97,7 @@ done
 # ---- Nothing untested is in use.
 
 sed -n 's/^+ //p' "$work"/*.used | sort -u > "$work/ran"
-for name in codec "$@" library; do
+for name in codec tables sql "$@" library; do
   marked=build/native/$name-uses.c
   [ $name != library ] || marked=build/library/sqlite4-uses.c
   sed -n 's/^  "\(.*\)",$/\1/p' "$marked" | sort -u > "$work/uses"

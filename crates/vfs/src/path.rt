@@ -1,0 +1,104 @@
+//! Files by their paths, which are bytes.
+
+use crate::Reader;
+use std::ffi::RefOsStr;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::os::linux;
+
+ghost { from Rattle.std.specs.System.Linux use is_string };
+
+/// The longest path that Linux takes, with the zero at its end. Other systems take no longer ones.
+const PATH_BYTES: usize = 4096;
+
+/// The answer of `readlink` if the path is no link.
+const NO_LINK: isize = -22;
+
+/// The system doesn't let us read a file, or a link.
+#[derive(Clone, Copy)]
+pub struct Unreadable;
+
+/// Opens a file that is there, to read it.
+#[partial]
+#[unconfined]
+pub fn open(path: &[u8]) -> Result<File, Unreadable> {
+    match File::open(RefOsStr::from_bytes(path)) {
+        Ok(file) => Ok(file),
+        Err(_) => Err(Unreadable),
+    }
+}
+
+/// How a file starts.
+#[derive(Clone, Copy)]
+pub struct Start {
+    pub size: usize,
+    /// Its first byte, or 0 if it has none.
+    pub first: u8,
+}
+
+/// None if no file has this name.
+#[partial]
+#[unconfined]
+pub fn start(path: &[u8]) -> Result<Option<Start>, Unreadable> {
+    let file = match File::open(RefOsStr::from_bytes(path)) {
+        Ok(file) => file,
+        Err(error) => return if error.kind() == ErrorKind::NotFound { Ok(None) } else { Err(Unreadable) },
+    };
+    let mut reader = Reader::new(file);
+    let mut first = [0; 1];
+    match reader.size() {
+        Some(size) if reader.fill(&mut first, 0) => Ok(Some(Start { size, first: first[0] })),
+        _ => Err(Unreadable),
+    }
+}
+
+/// The path as the system takes it. None if it is too long, or has a zero in it.
+fn terminated(path: &[u8]) -> Option<Vec<u8>>
+    ensures { (string : List ℕ) → result ≡ Some string → is_string string ≡ true }
+{
+    if path.len() >= PATH_BYTES {
+        return None;
+    }
+    let mut string = Vec::with_capacity(path.len() + 1);
+    for &byte in path {
+        if byte == 0 {
+            return None;
+        }
+        string.push(byte);
+    }
+    string.push(0);
+    Some(string)
+}
+
+/// Where a symbolic link leads. None if the path is no link.
+#[partial]
+#[unconfined]
+pub fn target(path: &[u8]) -> Result<Option<Vec<u8>>, Unreadable> {
+    let Some(string) = terminated(path) else {
+        return Err(Unreadable);
+    };
+    let mut target = Vec::new();
+    target.resize(PATH_BYTES, 0);
+    let answer = linux::readlink(&string, &mut target, PATH_BYTES as u32);
+    if answer == NO_LINK {
+        return Ok(None);
+    }
+    // One that fills the buffer may be cut.
+    if answer <= 0 || answer >= PATH_BYTES as isize {
+        return Err(Unreadable);
+    }
+    target.truncate(answer as usize);
+
+    // Unless it is a whole path, it starts from the folder that the link is in.
+    let mut folder = 0;
+    if target[0] != b'/' {
+        folder = path.len();
+        while folder > 0 && path[folder - 1] != b'/' {
+            folder -= 1;
+        }
+    }
+    let mut found = Vec::with_capacity(folder + target.len());
+    found.extend_from_slice(&path[..folder]);
+    found.extend_from_slice(&target);
+    Ok(Some(found))
+}

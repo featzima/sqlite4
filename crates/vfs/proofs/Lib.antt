@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Reading
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+pub from Rattle.vfs.crate.proofs.Reading use *
+from Rattle.vfs.specs.Lemmas.Paths use ends_later
+
+pub ruleset default_tactic = (auto, with_elements, ends_later)

@@ -3,7 +3,7 @@
 #
 #   prove       proves every crate, and checks that each planted bug is refused
 #   diff        compares answers with SQLite 3.55.0
-#   bench       compares speed with SQLite, for the parts that only run on x86-64 so far
+#   bench 1|3   compares speed with SQLite, on the workloads of that phase
 #   dev NAME    checks one crate again while you edit it. Add --only PREFIX for some functions.
 #   bazel ...   runs Bazel, for example: docker/run.sh bazel build //crates/varint
 #   stop        stops the container. What it has proven stays in the volume sqlite4-cache.
@@ -31,8 +31,8 @@ inside() {
 # Bazel works on a copy of the project in /src. That is faster than /host, the folder shared with the
 # Mac, and tests/planted can put bugs into the copy without touching the real files.
 copy() {
-  inside / rsync --archive --delete --exclude=/build --exclude=/.git --exclude=/.claude \
-    --exclude='/bazel-*' /host/ /src/
+  inside / rsync --archive --delete --exclude=/build --exclude=/.git --exclude=/.claude --exclude=/packages \
+    --exclude=/planted --exclude='/bazel-*' /host/ /src/
 }
 
 # Bazel pins what it downloads in this file, which belongs in git.
@@ -51,14 +51,18 @@ case ${1:-} in
     tools/fetch_sqllogictest.sh
     start
     copy
-    inside /src bazel build //tests/codec
-    inside /host tests/run.sh x86_64 /src/bazel-bin/tests/codec/codec
+    inside /src bazel build //tests/codec //tests/tables //tests/sql
+    inside /host tests/run.sh x86_64 /src/bazel-bin/tests/{codec/codec,tables/tables,sql/sql}
     ;;
   bench)
     start
     copy
-    inside /src bazel build //tests/codec
-    inside /host python3 bench/phase1.py /src/bazel-bin/tests/codec/codec build/sqlite/x86_64/codec
+    inside /src bazel build //tests/codec //tests/tables
+    case ${2:-} in
+      1) inside /host python3 bench/phase1.py /src/bazel-bin/tests/codec/codec build/sqlite/x86_64/codec ;;
+      3) inside /host python3 bench/phase3.py x86_64 /src/bazel-bin/tests/tables/tables ;;
+      *) echo "bench 1 or bench 3" >&2; exit 2 ;;
+    esac
     ;;
   dev)
     start

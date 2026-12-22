@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.page.crate.needs use read_16-returns-goal, read_32-returns-goal
+from Rattle.page.specs.Lemmas.Numbers use four_bytes, two_bytes
+from std.Path use sym
+
+pub ruleset default_tactic = (auto, with_elements)
+
+pub read_16-returns {𝓁} : read_16-returns-goal {𝓁}
+read_16-returns known =
+    sym (two_bytes known.args.bytes.now known.args.start known.element-bytes.value known.element-bytes-2.value
+        known.element-bytes.is known.element-bytes-2.is)
+
+pub read_32-returns {𝓁} : read_32-returns-goal {𝓁}
+read_32-returns known =
+    sym (four_bytes known.args.bytes.now known.args.start known.element-bytes.value known.element-bytes-2.value
+        known.element-bytes-3.value known.element-bytes-4.value known.element-bytes.is known.element-bytes-2.is
+        known.element-bytes-3.is known.element-bytes-4.is)

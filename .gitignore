@@ -2,6 +2,7 @@
 /build/
 /bazel-*
 __pycache__/
+.dart_tool/
 .DS_Store
 
 # What Android Studio and Xcode add for one person

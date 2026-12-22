@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌
+from Rattle.capi.crate.given use columns_new-given
+from RattleGenerated.Prelude use length, ⊤
+
+abbrev pub columns_new {𝓁} : columns_new-given {𝓁, _}
+columns_new = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.table.columns - now.place;
+}
