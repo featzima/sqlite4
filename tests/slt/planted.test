@@ -1,0 +1,17 @@
+# A test file with one wrong answer on purpose. tests/selftest.sh checks that it is noticed.
+statement ok
+CREATE TABLE t(a INTEGER)
+
+statement ok
+INSERT INTO t VALUES(1),(2)
+
+query I nosort
+SELECT a FROM t ORDER BY a
+----
+1
+2
+
+query I nosort
+SELECT sum(a) FROM t
+----
+4

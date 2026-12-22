@@ -1,0 +1,5 @@
+# Built or downloaded, never edited by hand
+/build/
+/bazel-*
+__pycache__/
+.DS_Store

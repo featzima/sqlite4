@@ -1,0 +1,6 @@
+This project includes files from Rattle (https://github.com/anthropics/rattle),
+commit 3237c1496bb7566637d2bacf51c67d8c984d4e56, Copyright 2026 Anthropic PBC,
+under the Apache License 2.0, which is in tests/cat/LICENSE:
+
+  tests/cat        its sample program, with a build file of our own
+  .claude/skills   its guides for coding agents, unchanged

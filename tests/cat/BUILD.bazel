@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Rattle's own sample, copied from its tests/programs/cat. It shows that this toolchain proves a
+# correct program and, together with tests/planted, that it refuses broken ones.
+rattle_binary(
+    name = "cat",
+    deps = ["@rattle//library/std"],
+)
