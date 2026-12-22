@@ -9,9 +9,10 @@ on:
     paths:
       - 'crates/**'
       - 'docker/**'
-      - 'tests/planted/**'
-      - 'tools/translate/**'
+      - 'tests/**'
+      - 'tools/**'
       - 'MODULE.bazel*'
+      - '.github/workflows/proofs.yml'
 
 permissions: {}
 

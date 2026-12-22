@@ -3,6 +3,7 @@ description: >-
   Reads SQLite databases with a new implementation of SQLite's storage that is formally proven to be right, for Android and
   iOS. An early preview without SQL.
 version: 0.1.0-dev.1
+repository: https://github.com/featzima/sqlite4/tree/main/packages/sqlite4
 topics:
   - database
   - ffi

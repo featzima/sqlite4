@@ -339,7 +339,8 @@ extern void _tlv_atexit(void (*)(void*), void*);
 #define at_thread_end(run, argument) _tlv_atexit(run, argument)
 #else
 extern int __cxa_thread_atexit_impl(void (*)(void*), void*, void*);
-#define at_thread_end(run, argument) __cxa_thread_atexit_impl(run, argument, 0)
+extern void *__dso_handle __attribute__((visibility("hidden")));  /* tells which module the destructor is in */
+#define at_thread_end(run, argument) __cxa_thread_atexit_impl(run, argument, &__dso_handle)
 #endif
 
 static void call_once_more(void *left){ sqlite4_row_free(live_shortly(left)); }

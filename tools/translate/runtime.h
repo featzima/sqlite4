@@ -2,6 +2,9 @@
 //
 // The meaning of each operator is in Rattle's logic/semantics/language/src/Operators.antt. No proof covers this file.
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1  // The headers of Linux show pread64 only then. It has to stand before the first of them.
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
