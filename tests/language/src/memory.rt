@@ -1,0 +1,158 @@
+//! Slices, text, collections and large blocks of memory.
+
+use crate::numbers::Random;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Write;
+
+static NAMES: [&str; 4] = ["zero", "one", "", "three"];
+
+static TABLE: [(u8, &[u16]); 3] = [(1, &[1, 2, 3]), (2, &[]), (3, &[65535])];
+
+fn sum(bytes: &[u8]) -> u64 {
+    let mut sum = 5381u64;
+    for &byte in bytes {
+        sum = sum.wrapping_mul(33) ^ byte as u64;
+    }
+    sum
+}
+
+fn moves(out: &mut Vec<u8>) {
+    for size in [0usize, 1, 7, 8, 15, 16, 17, 31, 33, 64, 100, 1000, 5000] {
+        let mut bytes: Vec<u8> = (0..size).map(|it| (it * 7 % 251) as u8).collect();
+        let third = size / 3;
+        bytes.copy_within(0..size - third, third);
+        let up = sum(&bytes);
+        bytes.copy_within(third.., 0);
+        let down = sum(&bytes);
+        bytes[third..].fill(9);
+        bytes.reverse();
+        let half = &bytes[..size / 2];
+        let same = half == &bytes[size - size / 2..];
+        writeln!(out, "{size} {up} {down} {} {same} {:?} {}", sum(&bytes), half.cmp(&bytes[third..]),
+            bytes.starts_with(&bytes[..third])).unwrap();
+        bytes.rotate_left(third);
+        writeln!(out, "{} {:?}", sum(&bytes), bytes.iter().position(|&it| it == 9)).unwrap();
+    }
+}
+
+fn sorting(out: &mut Vec<u8>) {
+    let mut random = Random(17);
+    for size in [0u64, 1, 2, 3, 20, 21, 100, 3000] {
+        let mut numbers: Vec<i64> = (0..size).map(|_| (random.next() % 1000) as i64 - 500).collect();
+        let mut pairs: Vec<(i64, u64)> = numbers.iter().map(|&it| (it % 10, it as u64)).collect();
+        numbers.sort_unstable();
+        pairs.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut mixed = 0u64;
+        for (place, pair) in pairs.iter().enumerate() {
+            mixed = mixed.wrapping_mul(31).wrapping_add(pair.1 ^ place as u64);
+        }
+        for &number in &numbers {
+            mixed = mixed.wrapping_mul(31).wrapping_add(number as u64);
+        }
+        writeln!(out, "{size} {mixed} {:?} {:?}", numbers.binary_search(&0).is_ok(), numbers.first()).unwrap();
+    }
+}
+
+fn text(out: &mut Vec<u8>) {
+    let line = "Größe: 12 €, naïve café \u{1f600} end";
+    writeln!(out, "{} {} {:?}", line.len(), line.chars().count(), line.find("café")).unwrap();
+    writeln!(out, "{} {}", line.to_uppercase(), line.replace("e", "3")).unwrap();
+    writeln!(out, "{:?} {:?}", line.char_indices().nth(12), line.bytes().rev().nth(3)).unwrap();
+    for bad in ["12", "-7", "+8", "x", "", "99999999999", " 1", "2147483648"] {
+        writeln!(out, "{bad:?} {:?} {:?}", bad.parse::<i32>().ok(), bad.parse::<u8>().ok()).unwrap();
+    }
+    writeln!(out, "[{:>8}] [{:<8}] [{:^8}] [{:08.3}] [{:#x}] [{:#b}] [{:+}]", "right", "left", "mid", 3.14159, 255, 5, 7).unwrap();
+    writeln!(out, "{:?} {:?}", std::str::from_utf8(&[0xe2, 0x82, 0xac]), std::str::from_utf8(&[0xe2, 0x28]).is_err()).unwrap();
+    for name in NAMES {
+        writeln!(out, "{name:?} {}", name.len()).unwrap();
+    }
+    for (number, list) in TABLE {
+        writeln!(out, "{number} {list:?}").unwrap();
+    }
+}
+
+/// Long texts, which the library handles many bytes at a time
+fn long_texts(out: &mut Vec<u8>) {
+    for size in [0usize, 5, 15, 16, 17, 31, 32, 33, 63, 64, 65, 200] {
+        for odd in [None, Some(0), Some(size / 2), Some(size.wrapping_sub(1))] {
+            let mut text: Vec<u8> = (0..size).map(|it| (it * 5 % 128) as u8).collect();
+            if let Some(place) = odd && place < size {
+                text[place] = 0xc3;
+            }
+            let upper = text.to_ascii_uppercase();
+            let lower = text.to_ascii_lowercase();
+            writeln!(out, "{size} {odd:?} {} {} {} {} {}", text.is_ascii(), sum(&upper), sum(&lower),
+                upper.eq_ignore_ascii_case(&lower), std::str::from_utf8(&text).is_ok()).unwrap();
+        }
+    }
+}
+
+fn collections(out: &mut Vec<u8>) {
+    let mut random = Random(19);
+    let mut tree = BTreeMap::new();
+    let mut hashed = HashMap::new();
+    let mut queue = VecDeque::new();
+    for step in 0..4000u64 {
+        let key = random.next() % 700;
+        if random.next() % 3 == 0 {
+            let removed = tree.remove(&key);
+            assert_eq!(hashed.remove(&key), removed);
+            queue.push_front(removed.unwrap_or(0));
+        } else {
+            assert_eq!(tree.insert(key, step), hashed.insert(key, step));
+            queue.push_back(key);
+        }
+        if queue.len() > 100 {
+            queue.pop_front();
+        }
+    }
+    assert_eq!(tree.len(), hashed.len());
+    let mut mixed = 0u64;
+    for (key, value) in &tree {
+        assert_eq!(hashed.get(key), Some(value));
+        mixed = mixed.wrapping_mul(37).wrapping_add(key ^ value);
+    }
+    for value in &queue {
+        mixed = mixed.wrapping_mul(37).wrapping_add(*value);
+    }
+    writeln!(out, "{} {mixed} {:?} {:?}", tree.len(), tree.range(100..).next(), tree.iter().next_back()).unwrap();
+}
+
+/// Blocks of every size, which are freed in another order. Large ones come from the system and may be moved.
+fn blocks(out: &mut Vec<u8>) {
+    let mut random = Random(23);
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    let mut mixed = 0u64;
+    for step in 0..3000u64 {
+        let size = (random.next() % (1 << (random.next() % 18))) as usize;
+        let mut block = vec![0u8; size];
+        assert!(block.iter().all(|&it| it == 0));
+        block.fill(step as u8);
+        if held.len() < 200 {
+            held.push(block);
+        } else {
+            let place = (random.next() % 200) as usize;
+            let old = std::mem::replace(&mut held[place], block);
+            mixed = mixed.wrapping_mul(3).wrapping_add(sum(&old[..old.len().min(64)]));
+        }
+    }
+    let mut growing: Vec<u64> = Vec::new();
+    for step in 0..1_000_000u64 {
+        growing.push(step.wrapping_mul(step));
+    }
+    for (place, &value) in growing.iter().enumerate() {
+        mixed = mixed.wrapping_add(value ^ place as u64);
+    }
+    growing.truncate(10);
+    growing.shrink_to_fit();
+    writeln!(out, "{mixed} {growing:?}").unwrap();
+}
+
+pub fn print(out: &mut Vec<u8>) {
+    moves(out);
+    sorting(out);
+    text(out);
+    long_texts(out);
+    collections(out);
+    blocks(out);
+}

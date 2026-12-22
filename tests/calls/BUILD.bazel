@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Calls each function of the C interface, so that one verdict covers them all. The C library is made from the code of
+# this program. codec.c, beside this file, then tests it from the outside.
+rattle_binary(
+    name = "calls",
+    deps = [
+        "//crates/capi",
+        "@rattle//library/std",
+    ],
+)

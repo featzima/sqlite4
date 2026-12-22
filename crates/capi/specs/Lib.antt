@@ -1,0 +1,47 @@
+-- What the C interface says of a row's columns
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.rowcodec.specs use encode, longest
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from RattleGenerated.Prelude use List, [], cond, leb, length, pos, ℤ, ◌∷◌
+
+-- A column that the row doesn't have is NULL.
+abbrev pub at : (column : ℕ) → List Value → Value
+at _ [] = Null
+at zero (value ∷ _) = value
+at (suc column) (_ ∷ row) = at column row
+
+-- The numbers of SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB and SQLITE_NULL
+abbrev pub kind : Value → ℕ
+kind (Integer _) = 1
+kind (Real _) = 2
+kind (Text _) = 3
+kind (Blob _) = 4
+kind Null = 5
+
+abbrev pub integer : Value → ℤ
+integer (Integer n) = n
+integer (Real _) = pos 0
+integer (Text _) = pos 0
+integer (Blob _) = pos 0
+integer Null = pos 0
+
+-- The bits of a double. All zeros are the number 0.
+abbrev pub real : Value → ℕ
+real (Integer _) = 0
+real (Real bits) = bits
+real (Text _) = 0
+real (Blob _) = 0
+real Null = 0
+
+abbrev pub bytes : Value → List ℕ
+bytes (Integer _) = []
+bytes (Real _) = []
+bytes (Text text) = text.now
+bytes (Blob blob) = blob.now
+bytes Null = []
+
+-- How long a row's record is, or 0 if SQLite allows none: a row has a column, and a record isn't longer than this.
+abbrev pub size : List Value → ℕ
+size [] = 0
+size (value ∷ row) = cond (leb (length (encode (value ∷ row))) longest) (length (encode (value ∷ row))) 0

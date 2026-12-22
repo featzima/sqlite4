@@ -1,0 +1,200 @@
+//! The functions that C, Swift and Kotlin call. sqlite4.h, beside this folder, describes them to their callers.
+//!
+//! No proof sees those callers, so none of these functions has a `requires`: they check each number themselves. What
+//! they can't check is in the types, such as that a `&[u8]` points to bytes that nobody changes meanwhile.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use rowcodec::Value;
+
+ghost { from Rattle.bytes.specs use splice };
+ghost { from Rattle.core.specs.Numbers.F64 use from_bits, to_bits };
+ghost { from Rattle.rowcodec.specs use decode, encode };
+ghost { from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text };
+ghost { from Rattle.varint.specs use encode as encode_varint, size as varint_size, varint };
+
+// ---- Variable-length integers
+
+/// Reads the integer at the start of `bytes` into `value`. Gives its length, or 0 if the bytes end too early.
+pub fn varint_read(bytes: &[u8], value: &mut u64) -> usize
+    ensures whole { (found : _) → varint bytes.now ≡ Some found → (value.new ≡ found.0) × (result ≡ found.1) }
+    ensures cut { varint bytes.now ≡ None → (value.new ≡ value.old) × (result ≡ 0) }
+{
+    match varint::read(bytes) {
+        Some((found, size)) => {
+            *value = found;
+            size
+        }
+        None => 0,
+    }
+}
+
+/// Writes `value` to the start of `bytes`. Gives its length, or 0 if there is no room.
+pub fn varint_write(bytes: &mut [u8], value: u64) -> usize
+    ensures fits {
+        varint_size value ≤ length bytes.old →
+          (result ≡ varint_size value) × (bytes.new ≡ splice 0 (encode_varint value) bytes.old)
+    }
+    ensures no_room { length bytes.old < varint_size value → (result ≡ 0) × (bytes.new ≡ bytes.old) }
+{
+    if varint::size(value) > bytes.len() { 0 } else { varint::write(bytes, 0, value) }
+}
+
+// ---- Rows
+
+/// The columns that were read from a record, or that will be written to one. Texts and blobs are borrowed.
+#[derive(Drop)]
+pub struct Row<'a> {
+    values: Vec<Value<'a>>,
+}
+
+pub fn row_new<'a>() -> Box<Row<'a>>
+    ensures { result.values ≡ [] }
+{
+    Box::new(Row { values: Vec::new() })
+}
+
+pub fn row_free(_row: Option<Box<Row<'_>>>) {}
+
+/// Reads the first `wanted` columns of a record, or all if there are fewer, in place of the columns that the row had.
+/// If they are damaged, this gives `false` and the row has none.
+pub fn row_read<'a>(row: &mut Row<'a>, record: &'a [u8], wanted: usize) -> bool
+    ensures whole {
+        (values : _) → decode wanted record.now ≡ Some values → (result ≡ true) × (row.new.values ≡ values)
+    }
+    ensures damaged { decode wanted record.now ≡ None → (result ≡ false) × (row.new.values ≡ []) }
+{
+    let is_whole = rowcodec::read(record, wanted, &mut row.values);
+    if !is_whole {
+        row.values.clear();
+    }
+    is_whole
+}
+
+pub fn row_columns(row: &Row<'_>) -> usize
+    ensures { result ≡ length row.now.values }
+{
+    row.values.len()
+}
+
+/// A column's value. One that the row doesn't have is NULL.
+#[inline]
+fn value_at<'a>(row: &Row<'a>, column: usize) -> Value<'a>
+    ensures { result ≡ specs.at column row.now.values }
+{
+    if column < row.values.len() { row.values[column] } else { Value::Null }
+}
+
+/// What a column holds, by the numbers that SQLite's C interface has for it.
+pub fn row_kind(row: &Row<'_>, column: usize) -> u32
+    ensures { result ≡ specs.kind (specs.at column row.now.values) }
+{
+    match value_at(row, column) {
+        Value::Integer(_) => 1,
+        Value::Real(_) => 2,
+        Value::Text(_) => 3,
+        Value::Blob(_) => 4,
+        Value::Null => 5,
+    }
+}
+
+/// An integer column's value, and 0 for any other.
+pub fn row_integer(row: &Row<'_>, column: usize) -> i64
+    ensures { result ≡ specs.integer (specs.at column row.now.values) }
+{
+    match value_at(row, column) {
+        Value::Integer(number) => number,
+        _ => 0,
+    }
+}
+
+/// A real column's value, and 0 for any other.
+pub fn row_real(row: &Row<'_>, column: usize) -> f64
+    ensures { result ≡ from_bits (specs.real (specs.at column row.now.values)) }
+{
+    let bits = match value_at(row, column) {
+        Value::Real(bits) => bits,
+        _ => 0,
+    };
+    f64::from_bits(bits)
+}
+
+/// A text's or a blob's bytes, and none for any other column.
+pub fn row_bytes<'a>(row: &Row<'a>, column: usize) -> &'a [u8]
+    ensures { result.now ≡ specs.bytes (specs.at column row.now.values) }
+{
+    match value_at(row, column) {
+        Value::Text(text) => text,
+        Value::Blob(blob) => blob,
+        _ => &[],
+    }
+}
+
+pub fn row_clear(row: &mut Row<'_>)
+    ensures { row.new.values ≡ [] }
+{
+    row.values.clear();
+}
+
+pub fn row_add_null(row: &mut Row<'_>)
+    ensures { row.new.values ≡ row.old.values ++ [ Null ] }
+{
+    row.values.push(Value::Null);
+}
+
+pub fn row_add_integer(row: &mut Row<'_>, value: i64)
+    ensures { row.new.values ≡ row.old.values ++ [ Integer value ] }
+{
+    row.values.push(Value::Integer(value));
+}
+
+/// One that isn't a number is written as NULL.
+pub fn row_add_real(row: &mut Row<'_>, value: f64)
+    ensures { row.new.values ≡ row.old.values ++ [ Real (to_bits value) ] }
+{
+    row.values.push(Value::Real(value.to_bits()));
+}
+
+pub fn row_add_text<'a>(row: &mut Row<'a>, text: &'a [u8])
+    ensures { row.new.values ≡ row.old.values ++ [ Text text ] }
+{
+    row.values.push(Value::Text(text));
+}
+
+pub fn row_add_blob<'a>(row: &mut Row<'a>, blob: &'a [u8])
+    ensures { row.new.values ≡ row.old.values ++ [ Blob blob ] }
+{
+    row.values.push(Value::Blob(blob));
+}
+
+/// How long the record of a row is, or 0 if SQLite has none for it: it has no columns, or it would be too long.
+pub fn row_size(row: &Row<'_>) -> usize
+    ensures { result ≡ specs.size row.now.values }
+{
+    if row.values.is_empty() {
+        return 0;
+    }
+    match rowcodec::size(&row.values) {
+        Some(size) => size,
+        None => 0,
+    }
+}
+
+/// Writes a row's record to the start of `bytes`. Gives its length, or 0 if it has none or there is no room.
+pub fn row_write(row: &Row<'_>, bytes: &mut [u8]) -> usize
+    ensures fits {
+        0 < specs.size row.now.values → specs.size row.now.values ≤ length bytes.old →
+          (result ≡ specs.size row.now.values) × (bytes.new ≡ splice 0 (encode row.now.values) bytes.old)
+    }
+    ensures no_room {
+        (specs.size row.now.values ≡ 0) ⊎ (length bytes.old < specs.size row.now.values) →
+          (result ≡ 0) × (bytes.new ≡ bytes.old)
+    }
+{
+    let size = row_size(row);
+    if size == 0 || size > bytes.len() {
+        return 0;
+    }
+    rowcodec::write(bytes, 0, &row.values)
+}

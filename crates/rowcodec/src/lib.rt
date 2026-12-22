@@ -27,12 +27,9 @@ fn content_size(kind: u64) -> u64
 {
     if kind >= 12 {
         (kind - 12) / 2
-    } else if kind <= 4 {
-        kind
-    } else if kind == 5 {
-        6
     } else if kind <= 7 {
-        8
+        // Type 5 has six bytes, and types 6 and 7 have eight.
+        kind + (kind >= 5) as u64 + (kind == 6) as u64
     } else {
         0
     }

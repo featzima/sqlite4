@@ -32,7 +32,7 @@ def run_once(command, stdin):
     return wall, usage.ru_utime + usage.ru_stime
 
 
-def compare(workloads, runs, gate=None, clock="processor"):
+def compare(workloads, runs, gate=None, clock="processor", run=run_once):
     """Prints a table of our time relative to SQLite's. Returns False if the gate is missed."""
     pick = {"wall": 0, "processor": 1}[clock]
     print(f"| Workload ({clock} time, median of {runs}) | Ours, ms | SQLite, ms | Ours / SQLite | Middle half of runs |")
@@ -43,7 +43,7 @@ def compare(workloads, runs, gate=None, clock="processor"):
         for turn in range(runs + 1):
             pair = [(ours, work.ours), (sqlite, work.sqlite)]
             for times, command in pair if turn % 2 else reversed(pair):
-                seconds = run_once(command, work.stdin)[pick]
+                seconds = run(command, work.stdin)[pick]
                 if turn > 0:  # the first round only warms up caches
                     times.append(seconds)
         ratio = statistics.median(ours) / statistics.median(sqlite)

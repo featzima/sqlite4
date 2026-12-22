@@ -1,0 +1,181 @@
+//! How types lie in memory: sizes, alignments, tags, and values that hide in the unused bits of others.
+
+use std::io::Write;
+use std::mem::{align_of, size_of};
+use std::num::{NonZeroU32, NonZeroU8};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Plain {
+    First,
+    Second,
+    Third,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(u16)]
+enum Numbered {
+    Low = 3,
+    High = 1000,
+    Next,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(i8)]
+enum Signed {
+    Below = -5,
+    Zero = 0,
+    Above = 100,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Mixed {
+    Nothing,
+    Byte(u8),
+    Pair(u8, u64),
+    Named { flag: bool, letter: char, wide: u16 },
+    Text(String),
+    Nested(Option<Box<Mixed>>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Uneven {
+    a: u8,
+    b: u64,
+    c: u16,
+    d: bool,
+    e: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+struct Ordered {
+    a: u8,
+    b: u64,
+    c: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(align(32))]
+struct Aligned(u8);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Empty;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum One {
+    Only(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Large {
+    Small(u8),
+    Array([u16; 40]),
+}
+
+macro_rules! sizes {
+    ($out:ident, $($shape:ty),* $(,)?) => {
+        $(writeln!($out, "{} {} {}", stringify!($shape), size_of::<$shape>(), align_of::<$shape>()).unwrap();)*
+    };
+}
+
+fn sizes(out: &mut Vec<u8>) {
+    sizes!(out, u8, u16, u32, u64, u128, usize, i8, i128, bool, char, f32, f64, (), (u8, u16), (u8, u64, u8), [u16; 5],
+        [Uneven; 3], &u8, &[u8], &str, Box<u8>, String, Vec<u16>, Option<u8>, Option<u16>, Option<u64>, Option<bool>,
+        Option<Option<bool>>, Option<Option<Option<bool>>>, Option<char>, Option<&u8>, Option<&[u8]>, Option<Box<u8>>,
+        Option<String>, Option<Vec<u8>>, Option<NonZeroU8>, Option<NonZeroU32>, Option<Option<&u8>>, Option<()>,
+        Option<(u8, bool)>, Result<u8, u32>, Result<(), String>, Result<u64, Box<u8>>, Plain, Option<Plain>,
+        Option<Option<Plain>>, Numbered, Option<Numbered>, Signed, Option<Signed>, Mixed, Option<Mixed>, Uneven,
+        Option<Uneven>, Ordered, Aligned, Option<Aligned>, [Aligned; 2], (Aligned, u8), Empty, Option<Empty>,
+        [Empty; 9], One, Option<One>, Large, Option<Large>, fn(u8) -> u8, Option<fn(u8) -> u8>, std::cmp::Ordering,
+        Option<std::cmp::Ordering>);
+}
+
+fn deep(value: Option<Option<Option<bool>>>) -> u32 {
+    match value {
+        None => 1,
+        Some(None) => 2,
+        Some(Some(None)) => 3,
+        Some(Some(Some(false))) => 4,
+        Some(Some(Some(true))) => 5,
+    }
+}
+
+fn weigh(value: &Mixed) -> u64 {
+    match value {
+        Mixed::Nothing => 0,
+        Mixed::Byte(byte) => *byte as u64,
+        Mixed::Pair(first, second) => second.wrapping_mul(*first as u64),
+        Mixed::Named { flag: true, letter, .. } => *letter as u64,
+        Mixed::Named { wide, .. } => *wide as u64,
+        Mixed::Text(text) => text.len() as u64,
+        Mixed::Nested(None) => 77,
+        Mixed::Nested(Some(inner)) => weigh(inner).wrapping_mul(3).wrapping_add(1),
+    }
+}
+
+fn change(value: &mut Mixed) {
+    match value {
+        Mixed::Byte(byte) => *byte = byte.wrapping_add(1),
+        Mixed::Pair(first, second) => std::mem::swap(first, &mut (*second as u8)),
+        Mixed::Named { flag, letter, wide } => {
+            *flag = !*flag;
+            *letter = 'z';
+            *wide ^= 0xffff;
+        }
+        Mixed::Text(text) => text.push('!'),
+        Mixed::Nested(inner) => match inner.take() {
+            Some(it) => *value = *it,
+            None => *value = Mixed::Nothing,
+        },
+        Mixed::Nothing => *value = Mixed::Nested(None),
+    }
+}
+
+pub fn print(out: &mut Vec<u8>) {
+    sizes(out);
+    for value in [None, Some(None), Some(Some(None)), Some(Some(Some(false))), Some(Some(Some(true)))] {
+        writeln!(out, "{value:?} {}", deep(value)).unwrap();
+    }
+    for plain in [None, Some(Plain::First), Some(Plain::Second), Some(Plain::Third)] {
+        writeln!(out, "{plain:?} {:?} {:?}", plain.map(|it| it as u8), plain.cmp(&Some(Plain::Second))).unwrap();
+    }
+    for numbered in [None, Some(Numbered::Low), Some(Numbered::High), Some(Numbered::Next)] {
+        writeln!(out, "{numbered:?} {:?}", numbered.map(|it| it as u32)).unwrap();
+    }
+    for signed in [None, Some(Signed::Below), Some(Signed::Zero), Some(Signed::Above)] {
+        writeln!(out, "{signed:?} {:?} {:?}", signed.map(|it| it as i64), signed.map(|it| it as u64)).unwrap();
+    }
+    for letter in [None, Some('\0'), Some('a'), Some('ß'), Some('\u{10ffff}')] {
+        writeln!(out, "{letter:?} {:?}", letter.map(|it| it as u32)).unwrap();
+    }
+
+    let mut all = vec![
+        Mixed::Nothing,
+        Mixed::Byte(255),
+        Mixed::Pair(200, u64::MAX),
+        Mixed::Named { flag: true, letter: 'é', wide: 513 },
+        Mixed::Named { flag: false, letter: 'x', wide: 65535 },
+        Mixed::Text(String::from("some text that needs the heap")),
+        Mixed::Nested(None),
+        Mixed::Nested(Some(Box::new(Mixed::Nested(Some(Box::new(Mixed::Byte(9))))))),
+    ];
+    for round in 0..4 {
+        for value in &mut all {
+            writeln!(out, "{round} {value:?} {}", weigh(value)).unwrap();
+            change(value);
+        }
+    }
+
+    let uneven = Uneven { a: 1, b: 0x0203_0405_0607_0809, c: 0x0a0b, d: true, e: 0x0c0d_0e0f };
+    let copy = Uneven { c: 7, ..uneven };
+    writeln!(out, "{uneven:?} {copy:?} {}", uneven == copy).unwrap();
+    writeln!(out, "{:?} {:?}", Ordered { a: 1, b: 2, c: 3 }, Some(Aligned(4))).unwrap();
+    writeln!(out, "{:?} {:?} {:?}", Some(Empty), One::Only(5), None::<One>).unwrap();
+    let mut array = [0u16; 40];
+    array[39] = 65535;
+    for large in [None, Some(Large::Small(3)), Some(Large::Array(array))] {
+        writeln!(out, "{large:?} {}", large == Some(Large::Array(array))).unwrap();
+    }
+    let errors: [Result<u64, Box<u8>>; 2] = [Ok(1 << 40), Err(Box::new(6))];
+    writeln!(out, "{errors:?}").unwrap();
+}

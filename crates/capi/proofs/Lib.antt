@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from Rattle.capi.crate.needs use value_at-returns-goal
+from Rattle.capi.specs use at
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.rowcodec.types use Null, Value
+from RattleGenerated.Prelude use List, None, Some, [], inl, inr, length, refl, ◌∷◌, ◌≡◌
+from native.List use elements, get_elem?
+from std.Path use sym, ◌∙◌
+
+-- `at` finds what indexing does, and NULL behind the end.
+
+pub at_found : (column : ℕ) (row : List Value) (value : Value) → get_elem? row column ≡ Some value → at column row ≡ value
+at_found _ [] value found = grind (elements, found)
+at_found zero (first ∷ row) value found = grind (elements, found)
+at_found (suc column) (first ∷ row) value found = at_found column row value (grind (elements, found))
+
+pub at_behind : (column : ℕ) (row : List Value) → length row ≤ column → at column row ≡ Null
+at_behind _ [] _ = refl
+at_behind zero (first ∷ row) behind = absurd omega
+at_behind (suc column) (first ∷ row) behind = at_behind column row omega
+
+pub ruleset default_tactic = auto
+
+pub value_at-returns {𝓁} : value_at-returns-goal {𝓁}
+value_at-returns known = elim known.if-column-len.branch [
+    | inl way ↦ way.value-is ∙ sym (at_found known.args.column known.args.row.now.values way.element-value.value
+        (grind (way.element-value.is, way.deref.ensures.value)))
+    | inr way ↦ way.value-is ∙ sym (at_behind known.args.column known.args.row.now.values
+        (grind (way.if-column-len.is, known.len.ensures.value)))
+  ]

@@ -1,0 +1,8 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Prints what the language's operators, types and library do on edge cases. run.sh compares the official build of
+# it with our translation.
+rattle_binary(
+    name = "language",
+    deps = ["@rattle//library/std"],
+)

@@ -8,6 +8,7 @@ To repeat the measurements:
 docker/run.sh prove    # proofs and planted bugs
 docker/run.sh diff     # comparison with SQLite, x86-64 Linux
 tests/arm64.sh         # the same comparison, natively on the Mac
+tests/phones.sh        # and on the Android emulator and the iOS simulator, with both apps
 bench/run.sh           # speed tables
 ```
 
@@ -57,7 +58,7 @@ Measured on 22 December 2026 on the same Mac. Three small crates now read and wr
 - **Writing** puts exactly the specified bytes at the given place and changes nothing around them.
 - **Round trip:** a written integer reads back as the same number, whatever follows it. A written row with at least one column reads back as the same row. The one exception is a double that is not a number (NaN), which becomes NULL, as in SQLite.
 
-These claims are only as good as the specification, which is short enough to read: 123 lines in the `specs/Lib.antt` of the three crates. Two of the planted bugs make the same mistake in the code and in the specification, and the round trip catches both.
+These claims are only as good as the specification, which is short enough to read: 123 lines in the `specs` folders of the three crates, without comments. Two of the planted bugs make the same mistake in the code and in the specification, and the round trip catches both.
 
 ### Speed
 
@@ -96,3 +97,83 @@ That is 3.2 lines of proof for each line of code. Rattle's own examples need 3 t
 - **The contracts are stronger than planned.** The plan only asked for the round trip. The contracts now fix the exact bytes, and the round trip is proven from them.
 - **Rows are written straight into the caller's buffer.** The plan had functions that return new memory. This was the fastest of the designs that I timed, and Phase 5 can write rows directly into pages.
 - **Only the current schema format (4) is written.** Older files store the integers 0 and 1 differently. Reading handles both.
+
+## Phase 2: on Android and iOS
+
+Measured on 22 December 2026 on the same Mac. The code of Phase 1 is now a C library of 18 functions, and a small Kotlin app and a small Swift app call it.
+
+| Check | Result |
+|---|---|
+| Proofs | The functions behind the C interface are proven too, for all arguments. No axioms, and nothing is marked unproved. |
+| Planted bugs | 49 of 49 refused, 23 of them new. 5 harmless edits still prove. |
+| Same answers as SQLite | 2,000,000 lines on each platform, no difference: natively on the Mac, in the iOS 27.2 simulator, in the Android 17 emulator, and with the x86-64 Android library in the Linux container |
+| Both apps | About 10,000 checks each, no difference |
+| Threads that an app starts | 48,000 short-lived threads leave no memory behind on any platform, and the test would notice 80 bytes from each. The thread sanitizer finds no race. |
+| Speed on arm64 | 1.36 times SQLite's time for our program and 1.72 for the C library on the Mac, 1.47 and 1.92 on Android. Gate 2: met |
+| Size | About 60 KB for each processor |
+
+**Real phones are still to come.** Everything ran on this Mac's own arm64 processor, in the simulator and the emulator. The Swift app also builds for a real iPhone, but it hasn't run on one. The x86-64 library ran on Linux and not on Android itself, because this Mac's emulator only takes arm64 systems.
+
+### A different way than planned
+
+The plan was to use someone else's arm64 version of Rattle. The first one on the list, xymoxy's, gave right answers but missed the gate: it took 3.70 times SQLite's time, where 2 is allowed, and it doesn't optimise libraries at all. So the code now takes this way:
+
+1. Rattle's prover writes out the intermediate code that it has just proven.
+2. A translator that I wrote for this project turns it into C (`tools/translate`).
+3. clang builds that C for each phone, like the C code of any other app.
+
+This has three advantages: it is more than twice as fast, it works on iOS, which none of the ports claims, and apart from Rattle it needs no code from other projects. The price is that the translator has no proof, only tests. [docs/TRUST.md](docs/TRUST.md) says exactly what is proven, tested and assumed.
+
+**x86-64 for Android takes the same way.** The plan had Rattle's own compiler there, but its code needs a processor with AVX2. Android doesn't promise that, so the library could crash on some devices.
+
+### How the translator is tested
+
+| Check | Result |
+|---|---|
+| A program that uses each part of the language in awkward ways | 65,450 lines of output, the same from Rattle's proven compiler and from our C |
+| Parts of the language that the library uses | 119, and a comparison has run each of them |
+| Mistakes planted in the translator | 29 of 29 noticed |
+| Mistakes planted in the C interface around the proven code | 15 of 15 noticed |
+
+### Speed
+
+Processor time against SQLite, both built by clang for arm64. The program is the one from Phase 1. The C library does the same work through its public functions, as an app would.
+
+| Ours / SQLite | Program, Mac | Library, Mac | Program, Android | Library, Android |
+|---|---|---|---|---|
+| Read small integers | 1.68 | 3.02 | 1.59 | 2.84 |
+| Read all sizes | 1.62 | 2.05 | 1.48 | 1.93 |
+| Write small integers | 1.64 | 2.61 | 1.60 | 2.46 |
+| Write all sizes | 0.96 | 1.18 | 1.05 | 1.41 |
+| Read rows, typical | 1.11 | 1.46 | 1.09 | 1.56 |
+| Write rows, typical | 1.97 | 1.84 | 2.08 | 2.10 |
+| Read rows, index entry | 0.91 | 1.21 | 1.00 | 1.30 |
+| Write rows, index entry | 2.23 | 2.31 | 2.09 | 2.25 |
+| Read rows, 20 numbers | 0.48 | 0.67 | 1.13 | 1.66 |
+| Write rows, 20 numbers | 2.33 | 2.41 | 2.22 | 2.25 |
+| **Overall (geometric mean)** | **1.36** | **1.72** | **1.47** | **1.92** |
+
+Median of 9 runs, in processor time. The gate is for the overall number.
+
+- **The library on Android is close to the limit.** A second run gave 1.94. My first measurement there was 2.19, which missed the gate. Since then the row code got faster, the clock is finer, and one loop is fairer: it used to build each row again before writing it, which SQLite's side doesn't do.
+- **Small integers cost a call each** through the library, while SQLite does that work in place. From Phase 3 on this work happens inside the library, without such calls.
+- **Writing rows is the weakest spot,** at about twice SQLite's time. Our code goes over each row three times. Phase 5, which puts rows into pages, is the place to improve that.
+
+### Worth knowing
+
+- **Faster on Android, with the same contracts.** Two rules in the row code now count limits instead of branching at each. Rows take about 10% less time on Android, and the Mac shows no clear difference. The prover accepted the new code without a new lemma.
+- **The official x86-64 build now measures 1.01 instead of 0.89.** Most of that is reading rows, and the new rules aren't the cause. The same reading code, instruction for instruction, takes 1.2 to 1.4 times as long when it lands at another address. Rattle is known for such effects ([issue #112](https://github.com/anthropics/rattle/issues/112)). Phase 1's gate of 1.5 is still met.
+- **A forbidden NULL ends the program,** and the message names the function. Other wrong pointers can't be noticed, as in any C library.
+- **The apps work on copies.** Nothing that another thread does to a Kotlin array can reach the proven code.
+
+### Effort
+
+Counted as in Phase 1, without blank lines and comments.
+
+| | Lines |
+|---|---|
+| C interface: code | 125 |
+| C interface: contracts, specification, proofs | 27, 35 and 26 |
+| Translator, with its C part | 1,761 |
+| Tests of the translator | 1,112 |
+| Kotlin and Swift bindings, with the C that Kotlin needs | 250 |

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Runs the C library's test program on the Android device $ANDROID_SERIAL.
+exec "${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}" shell /data/local/tmp/sqlite4-codec "$@"

@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# What C, Swift and Kotlin can call. sqlite4.h, beside this file, has the C side.
+exports_files(["sqlite4.h"])
+
+rattle_library(
+    name = "capi",
+    deps = [
+        "//crates/bytes",
+        "//crates/rowcodec",
+        "//crates/varint",
+        "@rattle//library/std",
+    ],
+)

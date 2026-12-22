@@ -1,0 +1,146 @@
+//! Threads that share numbers, a lock and memory. What they print doesn't depend on their order.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+struct Shared {
+    added: AtomicU64,
+    largest: AtomicU32,
+    mixed: AtomicUsize,
+    flag: AtomicBool,
+    all: Mutex<Vec<u64>>,
+}
+
+fn work(shared: &Shared, own: u64) -> Vec<u64> {
+    let mut kept = Vec::new();
+    for step in 0..2000 {
+        shared.added.fetch_add(own * step, Ordering::SeqCst);
+        shared.mixed.fetch_xor((own * step) as usize, Ordering::AcqRel);
+        shared.largest.fetch_max((own * 7 + step) as u32, Ordering::AcqRel);
+        if step % 50 == 0 {
+            shared.all.lock().unwrap().push(own * 10_000 + step);
+            kept.push(step);
+        }
+    }
+    shared.flag.store(true, Ordering::Release);
+    kept
+}
+
+/// What each operation gives, and what it leaves
+macro_rules! atomics {
+    ($($name:ident: $atomic:ident, $a:expr, $b:expr, $c:expr;)*) => {$(
+        fn $name(out: &mut Vec<u8>) {
+            for (order, read, write) in [(Ordering::SeqCst, Ordering::SeqCst, Ordering::SeqCst),
+                (Ordering::AcqRel, Ordering::Acquire, Ordering::Release),
+                (Ordering::Relaxed, Ordering::Relaxed, Ordering::Relaxed)]
+            {
+                let it = $atomic::new($a);
+                write!(out, "{:?} ", it.load(read)).unwrap();
+                it.store($b, write);
+                write!(out, "{:?} {:?} ", it.load(read), it.swap($c, order)).unwrap();
+                write!(out, "{:?} ", it.compare_exchange($c, $a, order, read)).unwrap();
+                write!(out, "{:?} ", it.compare_exchange($c, $b, order, read)).unwrap();
+                write!(out, "{:?} {:?} ", it.fetch_and($b, order), it.fetch_or($c, order)).unwrap();
+                write!(out, "{:?} {:?} ", it.fetch_xor($b, order), it.fetch_nand($c, order)).unwrap();
+                writeln!(out, "{:?}", it.into_inner()).unwrap();
+            }
+        }
+    )*};
+}
+
+atomics! {
+    atomic_bool: AtomicBool, true, false, true;
+    atomic_u8: AtomicU8, 200, 7, 99;
+    atomic_u32: AtomicU32, 4_000_000_000, 7, 99;
+    atomic_u64: AtomicU64, 1 << 63, 7, 99;
+    atomic_usize: AtomicUsize, 1 << 63, 7, 99;
+    atomic_i32: AtomicI32, -5, 7, i32::MIN;
+    atomic_i64: AtomicI64, -5, 7, i64::MIN;
+}
+
+fn atomic_numbers(out: &mut Vec<u8>) {
+    let number = AtomicI32::new(i32::MAX);
+    writeln!(out, "{} {} {} {} {}", number.fetch_add(1, Ordering::SeqCst), number.fetch_sub(2, Ordering::SeqCst),
+        number.fetch_min(-9, Ordering::SeqCst), number.fetch_max(70, Ordering::SeqCst), number.into_inner()).unwrap();
+}
+
+/// A wait that nobody ends, and one that another thread ends
+fn waits(out: &mut Vec<u8>) {
+    thread::sleep(Duration::from_millis(2));
+    let place = Arc::new((Mutex::new(0), Condvar::new()));
+    let (number, late) = place.1.wait_timeout(place.0.lock().unwrap(), Duration::from_millis(2)).unwrap();
+    write!(out, "{} {} ", *number, late.timed_out()).unwrap();
+    let theirs = Arc::clone(&place);
+    let thread = thread::spawn(move || {
+        *theirs.0.lock().unwrap() = 5;
+        theirs.1.notify_one();
+    });
+    let mut number = number;
+    while *number == 0 {
+        number = place.1.wait(number).unwrap();
+    }
+    writeln!(out, "{}", *number).unwrap();
+    drop(number);
+    thread.join().unwrap();
+}
+
+/// A lock that another thread has to wait for. That thread could be late in one round, but not in all of them.
+fn contended(out: &mut Vec<u8>) {
+    let number = Arc::new(Mutex::new(0));
+    for _ in 0..20 {
+        let (theirs, comes) = (Arc::clone(&number), Arc::new(AtomicBool::new(false)));
+        let said = Arc::clone(&comes);
+        let held = number.lock().unwrap();
+        let thread = thread::spawn(move || {
+            said.store(true, Ordering::Release);
+            *theirs.lock().unwrap() += 1;
+        });
+        while !comes.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(1));
+        drop(held);
+        thread.join().unwrap();
+    }
+    writeln!(out, "{}", *number.lock().unwrap()).unwrap();
+}
+
+pub fn print(out: &mut Vec<u8>) {
+    atomic_bool(out);
+    atomic_u8(out);
+    atomic_u32(out);
+    atomic_u64(out);
+    atomic_usize(out);
+    atomic_i32(out);
+    atomic_i64(out);
+    atomic_numbers(out);
+    waits(out);
+    contended(out);
+    let shared = Arc::new(Shared {
+        added: AtomicU64::new(0),
+        largest: AtomicU32::new(0),
+        mixed: AtomicUsize::new(0),
+        flag: AtomicBool::new(false),
+        all: Mutex::new(Vec::new()),
+    });
+    // More rounds than threads at once, so that later threads take over the memory of earlier ones
+    let mut lengths = 0;
+    for _ in 0..20 {
+        let mut threads = Vec::new();
+        for own in 0..8 {
+            let mine = Arc::clone(&shared);
+            threads.push(thread::spawn(move || work(&mine, own)));
+        }
+        for thread in threads {
+            lengths += thread.join().unwrap().len();
+        }
+    }
+    let mut all = shared.all.lock().unwrap();
+    all.sort_unstable();
+    writeln!(out, "{} {} {} {} {} {lengths} {:?}", shared.added.load(Ordering::SeqCst),
+        shared.largest.load(Ordering::Acquire), shared.mixed.load(Ordering::Relaxed), shared.flag.load(Ordering::Acquire),
+        all.len(), all.iter().fold(0u64, |mixed, it| mixed.wrapping_mul(31).wrapping_add(*it))).unwrap();
+}

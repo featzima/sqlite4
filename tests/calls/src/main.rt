@@ -1,0 +1,50 @@
+//! calls: calls each function of crates/capi once, so that this program's verdict covers all of them.
+//!
+//! It also starts a thread. That brings in what a thread does at its end, which the C library needs too.
+
+#![dialect(Rust)]
+
+fn integers() {
+    let mut bytes = [0u8; 12];
+    let mut value = 0;
+    assert_eq!(capi::varint_write(&mut bytes, 300), 2);
+    assert_eq!(capi::varint_read(&bytes, &mut value), 2);
+    assert_eq!(value, 300);
+    assert_eq!(capi::varint_write(&mut bytes[..1], 300), 0);
+    assert_eq!(capi::varint_read(&bytes[..1], &mut value), 0);
+}
+
+fn rows() {
+    let mut row = capi::row_new();
+    capi::row_add_null(&mut row);
+    capi::row_add_integer(&mut row, -70_000);
+    capi::row_add_real(&mut row, 2.5);
+    capi::row_add_text(&mut row, b"text");
+    capi::row_add_blob(&mut row, &[1, 2, 3]);
+    let mut record = [0u8; 64];
+    let size = capi::row_write(&row, &mut record);
+    assert_eq!(size, capi::row_size(&row));
+    capi::row_clear(&mut row);
+    assert_eq!(capi::row_size(&row), 0);
+    capi::row_free(Some(row));
+
+    let mut read = capi::row_new();
+    assert!(capi::row_read(&mut read, &record[..size], 9));
+    assert_eq!(capi::row_columns(&read), 5);
+    assert_eq!(capi::row_kind(&read, 0), 5);
+    assert_eq!(capi::row_integer(&read, 1), -70_000);
+    assert_eq!(capi::row_real(&read, 2), 2.5);
+    assert_eq!(capi::row_bytes(&read, 3), b"text");
+    assert_eq!(capi::row_bytes(&read, 4), [1, 2, 3]);
+    assert!(!capi::row_read(&mut read, &record[..size - 1], 9));
+    assert_eq!(capi::row_columns(&read), 0);
+    capi::row_free(Some(read));
+    capi::row_free(None);
+}
+
+fn main() {
+    integers();
+    rows();
+    std::thread::spawn(rows).join().unwrap();
+    println!("each function was called");
+}

@@ -1,6 +1,7 @@
 #!/bin/bash
 # tests/codec/run.sh OURS SQLITE [COUNT] [SEED]. Gives both programs the same COUNT generated lines for each of the
-# four commands, and fails if any answer differs. By default that is a million integers and a million rows.
+# four commands, and fails if any answer differs. By default that is a million integers and a million rows. $JOBS is how
+# many processors it uses.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ours=$1 sqlite=$2
@@ -11,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 for kind in read-varints write-varints read-rows write-rows; do
   for ((part = 0; part * size < count; part++)); do echo "$kind $part"; done
-done | xargs -P "$(getconf _NPROCESSORS_ONLN)" -n 2 bash -c '
+done | xargs -P "${JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 2 bash -c '
   cases=$work/$1-$2
   python3 tests/codec/cases.py "$1" "$seed-$2" "$size" > "$cases"
   python3 tests/diff/compare.py "$ours $1" "$sqlite $1" "$cases" > "$cases.said" 2>&1 ||

@@ -1,0 +1,54 @@
+//! language: prints what each part of the language does on values that are easy to get wrong.
+//!
+//! Its text has to be the same from the official x86-64 build and from tools/translate on any processor.
+//! `language threads` prints only that part, and any other argument is a way to end badly.
+
+#![dialect(Rust)]
+
+mod flow;
+mod floats;
+mod memory;
+mod numbers;
+mod shapes;
+mod threads;
+
+use std::io::{Read, Write};
+
+#[inline(never)]
+fn deep(level: u64) -> u64 {
+    let own = [level; 8];
+    if level == u64::MAX { 0 } else { deep(std::hint::black_box(level + 1)) ^ std::hint::black_box(own)[level as usize % 8] }
+}
+
+/// Ways to end badly. Both builds have to say the same and to stop.
+fn end(way: &str) {
+    let numbers = std::hint::black_box(vec![1, 2, 3]);
+    match way {
+        "panic" => panic!("on purpose, with {}", numbers.len()),
+        "bounds" => println!("{}", numbers[numbers.len()]),
+        "overflow" => println!("{}", numbers[0] - i32::MIN - numbers[1]),
+        "unwrap" => println!("{}", "x".parse::<i32>().unwrap()),
+        "abort" => std::process::abort(),
+        "memory" => println!("{}", Vec::<u8>::with_capacity(numbers.len() << 60).len()),
+        "deep" => println!("{}", deep(0)),
+        "input" => println!("{:?}", std::io::stdin().read_to_end(&mut Vec::new())),
+        _ => println!("no such way"),
+    }
+}
+
+fn main() {
+    let mut out = Vec::new();
+    match std::env::args().nth(1).as_deref() {
+        None => {
+            numbers::print(&mut out);
+            floats::print(&mut out);
+            shapes::print(&mut out);
+            flow::print(&mut out);
+            memory::print(&mut out);
+            threads::print(&mut out);
+        }
+        Some("threads") => threads::print(&mut out),
+        Some(way) => end(way),
+    }
+    std::io::stdout().write_all(&out).unwrap();
+}

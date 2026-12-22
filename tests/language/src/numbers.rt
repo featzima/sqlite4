@@ -1,0 +1,212 @@
+//! Every operator on integers of every type.
+
+use std::io::Write;
+
+/// Each type takes the low bits of these.
+const SEEDS: [u128; 18] = [
+    0,
+    1,
+    2,
+    3,
+    10,
+    0x7f,
+    0x80,
+    0xff,
+    0x7fff,
+    0x8000,
+    0x7fff_ffff,
+    0x8000_0000,
+    0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000,
+    0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000_0000_0000_0000_0000,
+    0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe,
+    0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+];
+
+/// Any bits, the same on each run.
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mixed = (self.0 ^ (self.0 >> 31)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed ^ (mixed >> 29)
+    }
+
+    pub fn wide(&mut self) -> u128 {
+        let bits = ((self.next() as u128) << 64) | self.next() as u128;
+        bits >> (self.next() % 128)
+    }
+}
+
+macro_rules! line {
+    ($out:ident, $($part:expr),*) => {{
+        $(write!($out, "{:?} ", $part).unwrap();)*
+        $out.push(b'\n');
+    }};
+}
+
+macro_rules! integers {
+    ($($name:ident: $int:ident;)*) => {$(
+        fn $name(out: &mut Vec<u8>) {
+            let mut random = Random(7);
+            let mut values: Vec<$int> = Vec::new();
+            for seed in SEEDS {
+                values.push(seed as $int);
+            }
+            for _ in 0..6 {
+                values.push(random.wide() as $int);
+            }
+            for &a in &values {
+                write!(out, "{} {a}: ", stringify!($int)).unwrap();
+                line!(out, !a, a.count_ones(), a.leading_zeros(), a.trailing_zeros(), a.swap_bytes(),
+                    a.wrapping_neg(), a.checked_neg(), a.overflowing_neg());
+                line!(out, a as u8, a as u16, a as u32, a as u64, a as u128, a as usize, a as i8, a as i16, a as i32,
+                    a as i64, a as i128, a as isize, a as f32, a as f64);
+                for &b in &values {
+                    write!(out, "{} {a} {b}: ", stringify!($int)).unwrap();
+                    line!(out, a.wrapping_add(b), a.wrapping_sub(b), a.wrapping_mul(b));
+                    line!(out, a.saturating_add(b), a.saturating_sub(b), a.saturating_mul(b));
+                    line!(out, a.overflowing_add(b), a.overflowing_sub(b), a.overflowing_mul(b));
+                    line!(out, a.checked_add(b), a.checked_sub(b), a.checked_mul(b));
+                    line!(out, a & b, a | b, a ^ b, a == b, a != b, a < b, a <= b, a > b, a >= b, a.cmp(&b));
+                    line!(out, a.min(b), a.max(b), a.abs_diff(b));
+                    let zero = 0 as $int;
+                    if b != zero && b != !zero {
+                        line!(out, a / b, a % b);
+                    }
+                    let amount = (b & (0x7f as $int)) as u32;
+                    line!(out, a.wrapping_shl(amount), a.wrapping_shr(amount), a.rotate_left(amount % <$int>::BITS),
+                        a.rotate_right(amount % <$int>::BITS), a.checked_shl(amount), a.checked_shr(amount));
+                }
+            }
+        }
+    )*};
+}
+
+integers! {
+    print_u8: u8;
+    print_u16: u16;
+    print_u32: u32;
+    print_u64: u64;
+    print_u128: u128;
+    print_usize: usize;
+    print_i8: i8;
+    print_i16: i16;
+    print_i32: i32;
+    print_i64: i64;
+    print_i128: i128;
+    print_isize: isize;
+}
+
+macro_rules! only_unsigned {
+    ($($name:ident: $int:ident;)*) => {$(
+        fn $name(out: &mut Vec<u8>) {
+            for seed in SEEDS {
+                for other in SEEDS {
+                    let (a, b) = (seed as $int, other as $int);
+                    write!(out, "{} {a} {b}: ", stringify!($int)).unwrap();
+                    line!(out, a.carrying_add(b, true), a.carrying_add(b, false));
+                    line!(out, a.borrowing_sub(b, true), a.borrowing_sub(b, false));
+                    line!(out, a.carrying_mul(b, 3), a.carrying_mul(b, !0), a.carrying_mul_add(b, !0, !0));
+                }
+            }
+        }
+    )*};
+}
+
+only_unsigned! {
+    wide_u8: u8;
+    wide_u16: u16;
+    wide_u32: u32;
+    wide_u64: u64;
+}
+
+macro_rules! only_signed {
+    ($($name:ident: $int:ident;)*) => {$(
+        fn $name(out: &mut Vec<u8>) {
+            for seed in SEEDS {
+                let a = seed as $int;
+                write!(out, "{} {a}: ", stringify!($int)).unwrap();
+                line!(out, a.wrapping_abs(), a.saturating_abs(), a.unsigned_abs(), a.signum(), a.saturating_neg(),
+                    a.checked_abs(), a.overflowing_abs(), a.is_negative());
+            }
+        }
+    )*};
+}
+
+only_signed! {
+    signed_i8: i8;
+    signed_i16: i16;
+    signed_i32: i32;
+    signed_i64: i64;
+    signed_i128: i128;
+}
+
+/// Conversions that check whether the number fits
+macro_rules! fits {
+    ($($name:ident: $int:ident;)*) => {$(
+        fn $name(out: &mut Vec<u8>) {
+            for seed in SEEDS {
+                let a = seed as $int;
+                write!(out, "{} {a}: ", stringify!($int)).unwrap();
+                line!(out, u8::try_from(a).ok(), u16::try_from(a).ok(), u32::try_from(a).ok(), u64::try_from(a).ok(),
+                    u128::try_from(a).ok(), usize::try_from(a).ok(), i8::try_from(a).ok(), i16::try_from(a).ok(),
+                    i32::try_from(a).ok(), i64::try_from(a).ok(), i128::try_from(a).ok(), isize::try_from(a).ok());
+                writeln!(out, "{a:x} {a:X} {a:o} {a:b} {a:#x} {a:>45} {a:<45}|").unwrap();
+            }
+        }
+    )*};
+}
+
+fits! {
+    fit_u8: u8;
+    fit_u16: u16;
+    fit_u32: u32;
+    fit_u64: u64;
+    fit_u128: u128;
+    fit_usize: usize;
+    fit_i8: i8;
+    fit_i16: i16;
+    fit_i32: i32;
+    fit_i64: i64;
+    fit_i128: i128;
+    fit_isize: isize;
+}
+
+pub fn print(out: &mut Vec<u8>) {
+    print_u8(out);
+    print_u16(out);
+    print_u32(out);
+    print_u64(out);
+    print_u128(out);
+    print_usize(out);
+    print_i8(out);
+    print_i16(out);
+    print_i32(out);
+    print_i64(out);
+    print_i128(out);
+    print_isize(out);
+    wide_u8(out);
+    wide_u16(out);
+    wide_u32(out);
+    wide_u64(out);
+    signed_i8(out);
+    signed_i16(out);
+    signed_i32(out);
+    signed_i64(out);
+    signed_i128(out);
+    fit_u8(out);
+    fit_u16(out);
+    fit_u32(out);
+    fit_u64(out);
+    fit_u128(out);
+    fit_usize(out);
+    fit_i8(out);
+    fit_i16(out);
+    fit_i32(out);
+    fit_i64(out);
+    fit_i128(out);
+    fit_isize(out);
+}

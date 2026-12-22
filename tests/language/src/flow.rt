@@ -1,0 +1,235 @@
+//! Loops, matches, closures, traits and recursion.
+
+use std::fmt::Debug;
+use std::io::Write;
+
+trait Shape: Debug {
+    const SIDES: u32;
+
+    fn area(&self) -> f64;
+
+    fn scaled(&self, by: f64) -> Self
+    where
+        Self: Sized;
+
+    fn sides(&self) -> u32 {
+        Self::SIDES
+    }
+}
+
+#[derive(Debug)]
+struct Square(f64);
+
+#[derive(Debug)]
+struct Triangle {
+    base: f64,
+    height: f64,
+}
+
+impl Shape for Square {
+    const SIDES: u32 = 4;
+
+    fn area(&self) -> f64 {
+        self.0 * self.0
+    }
+
+    fn scaled(&self, by: f64) -> Self {
+        Square(self.0 * by)
+    }
+}
+
+impl Shape for Triangle {
+    const SIDES: u32 = 3;
+
+    fn area(&self) -> f64 {
+        self.base * self.height / 2.0
+    }
+
+    fn scaled(&self, by: f64) -> Self {
+        Triangle { base: self.base * by, height: self.height * by }
+    }
+}
+
+fn twice<S: Shape>(shape: &S) -> (f64, u32) {
+    (shape.scaled(2.0).area(), shape.sides() * S::SIDES)
+}
+
+trait Animal: Drop {
+    fn name(&self) -> &str;
+
+    fn legs(&self) -> u32 {
+        4
+    }
+
+    fn rename(&mut self, name: &str);
+}
+
+struct Dog(String);
+
+struct Bird {
+    age: u64,
+    name: String,
+}
+
+impl Drop for Dog {
+    fn drop(&mut self) {}
+}
+
+impl Drop for Bird {
+    fn drop(&mut self) {}
+}
+
+impl Animal for Dog {
+    fn name(&self) -> &str {
+        &self.0
+    }
+
+    fn rename(&mut self, name: &str) {
+        self.0 = String::from(name);
+    }
+}
+
+impl Animal for Bird {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn legs(&self) -> u32 {
+        2 + (self.age as u32) * 0
+    }
+
+    fn rename(&mut self, name: &str) {
+        self.name.push_str(name);
+    }
+}
+
+fn animals(out: &mut Vec<u8>) {
+    let mut all: Vec<Box<dyn Animal>> = Vec::new();
+    all.push(Box::new(Dog(String::from("Rex"))));
+    all.push(Box::new(Bird { age: 3, name: String::from("Tweety") }));
+    for animal in &mut all {
+        writeln!(out, "{} {}", animal.name(), animal.legs()).unwrap();
+        animal.rename("Junior");
+        writeln!(out, "{}", animal.name()).unwrap();
+    }
+}
+
+fn collatz(mut number: u64) -> u32 {
+    let mut steps = 0;
+    while number != 1 {
+        number = if number % 2 == 0 { number / 2 } else { number.wrapping_mul(3).wrapping_add(1) };
+        steps += 1;
+        if steps == 10_000 {
+            break;
+        }
+    }
+    steps
+}
+
+/// The first pair whose product is this, by loops that leave and go on from inside of others
+fn factors(product: u32) -> Option<(u32, u32)> {
+    let mut tried = 0u32;
+    let mut found = None;
+    'outer: for a in 2..product {
+        let mut b = 1;
+        loop {
+            b += 1;
+            tried = tried.wrapping_add(1);
+            if b > a {
+                continue 'outer;
+            }
+            if a.wrapping_mul(b) == product {
+                found = Some((a, b));
+                break 'outer;
+            }
+            if tried > 100_000 {
+                return None;
+            }
+        }
+    }
+    found
+}
+
+fn class(number: i32) -> &'static str {
+    match number {
+        i32::MIN..=-1 => "negative",
+        0 => "zero",
+        1 | 3 | 5 | 7 | 9 => "small and odd",
+        2..=10 => "small and even",
+        1000 => "a thousand",
+        n if n % 1000 == 0 => "thousands",
+        _ => "large",
+    }
+}
+
+fn by_slice(items: &[u8]) -> usize {
+    match items {
+        [] => 0,
+        [one] => *one as usize,
+        [first, .., last] if first == last => 1000,
+        [first, rest @ ..] => *first as usize + by_slice(rest),
+    }
+}
+
+fn ackermann(m: u32, n: u32) -> u32 {
+    match (m, n) {
+        (0, n) => n.wrapping_add(1),
+        (m, 0) => ackermann(m - 1, 1),
+        (m, n) => ackermann(m - 1, ackermann(m, n - 1)),
+    }
+}
+
+fn apply(with: &dyn Fn(u32) -> u32, times: u32) -> u32 {
+    let mut value = 1;
+    for _ in 0..times {
+        value = with(value);
+    }
+    value
+}
+
+fn pick(which: usize) -> fn(u32, u32) -> u32 {
+    fn first(a: u32, _: u32) -> u32 {
+        a
+    }
+    fn second(_: u32, b: u32) -> u32 {
+        b
+    }
+    [first, second, u32::wrapping_add][which % 3]
+}
+
+fn closures(out: &mut Vec<u8>) {
+    let factor = 7;
+    writeln!(out, "{}", apply(&|value| value.wrapping_mul(factor).wrapping_add(3), 20)).unwrap();
+    let mut total = 0u64;
+    let mut add = |amount: u64| total += amount;
+    add(5);
+    add(6);
+    writeln!(out, "{total}").unwrap();
+    for which in 0..3 {
+        writeln!(out, "{}", pick(which)(10, 20)).unwrap();
+    }
+    let evens: Vec<u32> = (0..50).filter(|it| it % 2 == 0).map(|it| it * it).skip(3).step_by(4).collect();
+    writeln!(out, "{evens:?} {:?} {:?}", evens.iter().max(), evens.iter().rev().take(2).sum::<u32>()).unwrap();
+    let words = "the quick brown fox jumps over the lazy dog";
+    let longest = words.split(' ').fold("", |a, b| if b.len() > a.len() { b } else { a });
+    writeln!(out, "{longest} {}", words.chars().filter(|it| "aeiou".contains(*it)).count()).unwrap();
+}
+
+pub fn print(out: &mut Vec<u8>) {
+    writeln!(out, "{:?} {:?}", twice(&Square(1.5)), twice(&Triangle { base: 3.0, height: 0.25 })).unwrap();
+    animals(out);
+    for number in [1, 27, 97, 871, 6171, u64::MAX] {
+        writeln!(out, "{number} {}", collatz(number)).unwrap();
+    }
+    for number in [4, 35, 97, 221, 1001] {
+        writeln!(out, "{number} {:?}", factors(number)).unwrap();
+    }
+    for number in [i32::MIN, -1, 0, 1, 2, 9, 10, 11, 1000, 7000, i32::MAX] {
+        writeln!(out, "{number} {}", class(number)).unwrap();
+    }
+    for items in [&[][..], &[9], &[1, 2, 1], &[1, 2, 3, 4], &[5, 6, 7, 6]] {
+        writeln!(out, "{items:?} {}", by_slice(items)).unwrap();
+    }
+    writeln!(out, "{} {}", ackermann(2, 9), ackermann(3, 4)).unwrap();
+    closures(out);
+}

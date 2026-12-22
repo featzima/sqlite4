@@ -5,26 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sqlite=build/sqlite/$1
-[ -x "$sqlite/codec" ] && [ "$sqlite/codec" -nt tests/codec/sqlite.c ] || tools/build_sqlite.sh "$sqlite"
+[ -x "$sqlite/codec" ] && [ "$sqlite/codec" -nt tests/codec/sqlite.c ] && [ "$sqlite/codec" -nt tests/codec/lines.h ] ||
+  tools/build_sqlite.sh "$sqlite"
 
-# The parts don't depend on each other, so they run at the same time. Their reports come in order.
-out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
-titles=() running=()
-part() {
-  "${@:2}" > "$out/${#titles[@]}" 2>&1 &
-  running+=($!)
-  titles+=("$1")
-}
+source tests/parts.sh
 part "The test tools notice planted mistakes" tests/selftest.sh "$sqlite"
 part "SQLite passes the tests that ours will have to pass" tests/slt/run.sh "$sqlite/sqllogictest"
 [ $# -lt 2 ] || part "Integers and rows" tests/codec/run.sh "$2" "$sqlite/codec"
-
-failed=0
-for i in "${!titles[@]}"; do
-  verdict=passed
-  wait "${running[i]}" || { verdict=FAILED; failed=1; }
-  echo "== ${titles[i]}: $verdict"
-  cat "$out/$i"
-done
-exit $failed
+report
