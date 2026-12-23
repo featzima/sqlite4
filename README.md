@@ -6,7 +6,7 @@ SQLite's storage, written anew in [Rattle](https://github.com/anthropics/rattle)
 
 | | |
 |---|---|
-| [packages/sqlite4](packages/sqlite4) | The Dart package, with an example app |
+| [packages/sqlite4](packages/sqlite4) | The Dart package, with an example app. It is [on pub.dev](https://pub.dev/packages/sqlite4). |
 | [crates](crates) | The proven code: each crate has its source, its specification and its proofs |
 | [RESULTS.md](RESULTS.md) | What each phase built, proved, compared and measured |
 | [docs/TRUST.md](docs/TRUST.md) | What is proven, what is only tested, and what is assumed |
