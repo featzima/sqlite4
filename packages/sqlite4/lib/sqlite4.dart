@@ -1,4 +1,5 @@
-/// Reads the tables of SQLite databases. The code that reads the files is formally proven to be right.
+/// The SQLite library, rewritten in Rattle. So far it reads the tables of databases, with code that is formally proven to be
+/// right.
 ///
 /// ```dart
 /// final database = Database.open('contacts.db');

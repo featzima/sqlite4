@@ -1,8 +1,8 @@
 # sqlite4
 
-Reads SQLite databases on Android and iOS. The code that reads the files isn't SQLite's: it is written anew in [Rattle](https://github.com/anthropics/rattle), and formally proven to give the right rows.
+The SQLite library, rewritten in [Rattle](https://github.com/anthropics/rattle), Anthropic's programming language for code with formal proofs. It works with ordinary SQLite database files on Android and iOS. No code comes from SQLite itself: all of it is written anew, and what reads the files is proven to give the right rows.
 
-**This is an early preview.** It reads tables, and finds rows by their number or by an index. It can't write yet, and it doesn't run SQL yet. Rattle itself is a research preview, so don't use this for anything important. This package has no connection to the SQLite project.
+**This is an early preview, and the rewrite has only begun.** It reads tables, and finds rows by their number or by an index. It can't write yet, and it doesn't run SQL yet. Rattle itself is a research preview, so don't use this for anything important. This package has no connection to the SQLite project.
 
 ```dart
 import 'package:sqlite4/sqlite4.dart';
