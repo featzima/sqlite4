@@ -1,8 +1,11 @@
-//! tables COMMAND FILE...: reads the tables of database files.
+//! tables roots|rows FILE..., tables time FILE ROOT TIMES, tables lookups COLUMNS ENOUGH TOGETHER (FILE KEYS)..., or
+//! tables time-lookups FILE KEYS TIMES COLUMNS: reads the tables and indexes of database files.
 //!
 //! sqlite.c, beside this folder, has the same commands.
 
 #![dialect(Rust)]
+
+mod lookups;
 
 use database::path::{self, Closed};
 use database::{Database, Problem, Refused, Step};
@@ -20,6 +23,20 @@ fn main() {
         let file = arguments.next().unwrap();
         let root = arguments.next().unwrap().parse().unwrap();
         time(&file, root, arguments.next().unwrap().parse().unwrap(), &mut out);
+    }
+    if command == "time-lookups" {
+        let file = arguments.next().unwrap();
+        let keys = arguments.next().unwrap();
+        let times = arguments.next().unwrap().parse().unwrap();
+        lookups::time(&file, &keys, times, arguments.next().unwrap().parse().unwrap(), &mut out);
+    }
+    if command == "lookups" {
+        let columns = arguments.next().unwrap().parse().unwrap();
+        let enough = arguments.next().unwrap().parse().unwrap();
+        let together = arguments.next().unwrap().parse().unwrap();
+        while let Some(file) = arguments.next() {
+            lookups::look_up(&file, &arguments.next().unwrap(), columns, enough, together, &mut out);
+        }
     }
     for file in arguments {
         match command.as_str() {
@@ -67,28 +84,25 @@ fn database(file: &str, out: &mut Vec<u8>) -> Option<Database<File>>
     None
 }
 
-/// Takes each page of the file for a table's root, and says how many rows that has, a sum over them, and how it ends.
+/// Takes each page of the file for the root of a table, and then of an index. Says how many rows that has, a sum over them,
+/// and how it ends.
 fn roots(file: &str, out: &mut Vec<u8>) {
     let Some(mut database) = database(file, out) else { return };
     let layout = database.layout();
     writeln!(out, "{file}: {} pages of {} bytes, {} usable", layout.count, layout.page_size, layout.usable).unwrap();
     let mut record = Vec::new();
-    for root in 0..=layout.count + 1 {
-        let mut scan = database.table(root);
+    for tree in 0..2 * (layout.count as u64 + 2) {
+        let root = (tree / 2) as u32;
+        let mut scan = if tree % 2 == 0 { database.table(root) } else { database.index(root) };
         let (mut count, mut sum) = (0, 0xcbf29ce484222325);
         let end = loop {
-            match database.next(&mut scan, &mut record) {
-                Step::Row(rowid) => {
-                    count += 1;
-                    sum = mix(mix(sum, &rowid.to_le_bytes()), &(record.len() as u64).to_le_bytes());
-                    sum = mix(sum, &record);
-                }
-                Step::End => break "end",
-                Step::Damaged => break "damaged",
-                Step::Failed => break "failed",
-            }
+            let step = database.next(&mut scan, &mut record);
+            let Step::Row(rowid) = step else { break step };
+            count += 1;
+            sum = mix(mix(sum, &rowid.to_le_bytes()), &(record.len() as u64).to_le_bytes());
+            sum = mix(sum, &record);
         };
-        writeln!(out, "{root} {count} {sum:016x} {end}").unwrap();
+        writeln!(out, "{root} {count} {sum:016x} {}", why(end)).unwrap();
     }
 }
 
@@ -107,24 +121,40 @@ fn time(file: &str, root: u32, times: usize, out: &mut Vec<u8>) {
     writeln!(out, "{count} {sum}").unwrap();
 }
 
-/// Every row of every tree, for a closer look. This reads whole tables at once.
+/// Every row of every tree, for a closer look. This reads a whole table at once.
 fn rows(file: &str, out: &mut Vec<u8>) {
     let Some(mut database) = database(file, out) else { return };
     let layout = database.layout();
     writeln!(out, "{file}: {} pages of {} bytes, {} usable", layout.count, layout.page_size, layout.usable).unwrap();
+    let mut entry = Vec::new();
     for root in 0..=layout.count + 1 {
         let mut rows = Vec::new();
-        let end = match database.read(root, &mut rows) {
-            Step::End => "end",
-            Step::Damaged => "damaged",
-            _ => "failed",
-        };
+        let end = database.read(root, &mut rows);
         writeln!(out, "root {root}").unwrap();
         for row in &rows {
             write!(out, "{} ", row.rowid).unwrap();
             hex(&row.bytes, out);
             out.push(b'\n');
         }
-        writeln!(out, "{end}").unwrap();
+        writeln!(out, "{}", why(end)).unwrap();
+
+        writeln!(out, "root {root} of an index").unwrap();
+        let mut scan = database.index(root);
+        let end = loop {
+            let step = database.next(&mut scan, &mut entry);
+            let Step::Row(rowid) = step else { break step };
+            write!(out, "{rowid} ").unwrap();
+            hex(&entry, out);
+            out.push(b'\n');
+        };
+        writeln!(out, "{}", why(end)).unwrap();
+    }
+}
+
+fn why(end: Step) -> &'static str {
+    match end {
+        Step::End => "end",
+        Step::Damaged => "damaged",
+        _ => "failed",
     }
 }

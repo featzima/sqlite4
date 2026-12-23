@@ -1,0 +1,53 @@
+//! Texts, compared by a collation.
+
+use crate::Collation;
+use std::cmp::Ordering;
+
+ghost { from Rattle.core.specs.Traits.Cmp use text_cmp };
+
+#[inline]
+pub fn compare(left: &[u8], right: &[u8], collation: Collation) -> Ordering
+    ensures { result ≡ text_cmp (specs.seen_by collation left.now) (specs.seen_by collation right.now) }
+{
+    match collation {
+        Collation::Binary => left.cmp(right),
+        Collation::NoCase => compare_letters(left, right),
+        Collation::RTrim => trimmed(left).cmp(trimmed(right)),
+    }
+}
+
+#[inline]
+fn lower(letter: u8) -> u8
+    ensures { result ≡ specs.lower letter }
+{
+    if letter >= 65 && letter <= 90 { letter + 32 } else { letter }
+}
+
+fn compare_letters(left: &[u8], right: &[u8]) -> Ordering
+    ensures {
+        result ≡ text_cmp (specs.seen_by types.NoCase left.now) (specs.seen_by types.NoCase right.now)
+    }
+{
+    let mut place = 0;
+    while place < left.len() && place < right.len() {
+        let (first, second) = (lower(left[place]), lower(right[place]));
+        if first != second {
+            return first.cmp(&second);
+        }
+        if first == 0 {
+            break;
+        }
+        place += 1;
+    }
+    left.len().cmp(&right.len())
+}
+
+fn trimmed(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trimmed text.now }
+{
+    let mut end = text.len();
+    while end > 0 && text[end - 1] == 32 {
+        end -= 1;
+    }
+    &text[..end]
+}

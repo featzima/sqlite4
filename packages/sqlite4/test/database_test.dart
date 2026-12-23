@@ -59,6 +59,380 @@ void main() {
     expect('$row', '{id: 1, name: Ada, height: 1.65, photo: [1, 2]}');
   });
 
+  test('a row by its rowid', () {
+    final database = open(make(people)), person = database.table('person');
+    expect(person.row(7), containsPair('name', '数😀'));
+    expect(person.row(7)!.rowid, 7);
+    expect([person.row(3), person.row(-1), person.row(8), person.row(0x7fffffffffffffff)], everyElement(isNull));
+    // Another call doesn't change it.
+    final [ada, other] = [person.row(1)!, person.row(2)!];
+    expect([ada['name'], other['name']], ['Ada', 'Größe']);
+    expect(database.table('sqlite_schema').row(1), containsPair('name', 'person'));
+  });
+
+  group('rows by their values:', () {
+    test('the example of the documentation', () {
+      final database = open(
+        make('''
+          CREATE TABLE person(id INTEGER PRIMARY KEY, name TEXT, born INT);
+          INSERT INTO person(name, born) VALUES('Ada', 1815), ('Ada', 1990), ('Grace', 1906);
+        '''),
+      );
+      final [ada] = database.table('person').where({'name': 'Ada', 'born': 1815}).toList();
+      expect(ada['id'], 1);
+    });
+
+    // The same with and without an index
+    for (final index in ['', 'CREATE INDEX i ON t(a); CREATE INDEX j ON t(n, a);']) {
+      final how = index.isEmpty ? 'without an index' : 'by an index';
+      SqlTable table() => open(
+        make('''
+          CREATE TABLE t(id INTEGER PRIMARY KEY, a, n NUMERIC, s TEXT, r REAL);
+          INSERT INTO t VALUES(1, 'x', 1, '1', 1), (2, 'X', 1.5, '1.5', 1.5), (3, 1, NULL, NULL, 2), (4, '1', 'x', 'x', 'x');
+          INSERT INTO t VALUES(5, x'78', x'31', x'31', -0.0), (6, 1.0, 9007199254740993, '1.0', 0.0), (7, NULL, 0, '', NULL);
+          $index
+        '''),
+      ).table('t');
+      List<int> ids(SqlTable table, Map<String, Object?> values) =>
+          [for (final row in table.where(values)) row.rowid]..sort();
+
+      test('$how, by one column', () {
+        final t = table();
+        expect(ids(t, {'a': 'x'}), [1]);
+        expect(ids(t, {'A': 'X'}), [2]);
+        expect(ids(t, {'a': 1}), [3, 6]);
+        expect(ids(t, {'a': 1.0}), [3, 6]);
+        expect(ids(t, {'a': '1'}), [4]);
+        expect(
+          ids(t, {
+            'a': Uint8List.fromList([0x78]),
+          }),
+          [5],
+        );
+        expect(ids(t, {'a': null}), [7]);
+        expect(ids(t, {'a': 'nobody'}), isEmpty);
+        expect(ids(t, {'a': double.nan}), isEmpty);
+      });
+
+      test('$how, as the column prefers it', () {
+        final t = table();
+        expect(
+          [
+            ids(t, {'n': 1}),
+            ids(t, {'n': '1'}),
+            ids(t, {'n': ' 1.0 '}),
+            ids(t, {'n': 'x'}),
+          ],
+          [
+            [1],
+            [1],
+            [1],
+            [4],
+          ],
+        );
+        expect(
+          [
+            ids(t, {'s': 1}),
+            ids(t, {'s': 1.0}),
+            ids(t, {'s': 1.5}),
+            ids(t, {'s': '01'}),
+          ],
+          [
+            [1],
+            [6],
+            [2],
+            isEmpty,
+          ],
+        );
+        expect(
+          [
+            ids(t, {'r': 0}),
+            ids(t, {'r': '-0'}),
+            ids(t, {'r': 1}),
+            ids(t, {'r': 'x'}),
+          ],
+          [
+            [5, 6],
+            [5, 6],
+            [1],
+            [4],
+          ],
+        );
+        // As a double, this integer would be the same as the one before it.
+        expect(
+          [
+            ids(t, {'n': 9007199254740993}),
+            ids(t, {'n': 9007199254740992.0}),
+          ],
+          [
+            [6],
+            isEmpty,
+          ],
+        );
+      });
+
+      test('$how, by several columns', () {
+        final t = table();
+        expect(ids(t, {'n': 1.5, 'a': 'X'}), [2]);
+        expect(ids(t, {'n': 1.5, 'a': 'x'}), isEmpty);
+        expect(ids(t, {'n': 1.5, 's': '1.5', 'r': 1.5}), [2]);
+        expect(ids(t, {'n': null, 's': null}), [3]);
+        expect(ids(t, {'a': 'x', 'A': 'x'}), [1]);
+        expect(ids(t, {'a': 'x', 'A': 'X'}), isEmpty);
+        expect(ids(t, {}), [1, 2, 3, 4, 5, 6, 7]);
+      });
+
+      test('$how, by the rowid', () {
+        final t = table();
+        expect(
+          [
+            ids(t, {'id': 2}),
+            ids(t, {'id': 2.0}),
+            ids(t, {'id': '2'}),
+          ],
+          [
+            [2],
+            [2],
+            [2],
+          ],
+        );
+        expect([
+          ids(t, {'id': 2.5}),
+          ids(t, {'id': 'x'}),
+          ids(t, {'id': null}),
+          ids(t, {'id': 9}),
+        ], everyElement(isEmpty));
+        expect(
+          [
+            ids(t, {'id': 2, 'a': 'X'}),
+            ids(t, {'id': 2, 'a': 'x'}),
+          ],
+          [
+            [2],
+            isEmpty,
+          ],
+        );
+        expect(
+          [
+            ids(t, {'id': 2, 'ID': 2}),
+            ids(t, {'id': 2, 'ID': 3}),
+          ],
+          [
+            [2],
+            isEmpty,
+          ],
+        );
+      });
+    }
+
+    test('a collation decides which texts are the same', () {
+      for (final encoding in ['UTF-8', 'UTF-16']) {
+        for (final index in ['', 'CREATE INDEX i ON t(a); CREATE INDEX j ON t(b); CREATE INDEX k ON t(c);']) {
+          final t = open(
+            make('''
+              PRAGMA encoding='$encoding';
+              CREATE TABLE t(a TEXT COLLATE NOCASE, b TEXT COLLATE RTRIM, c TEXT);
+              INSERT INTO t VALUES('Ab', 'Ab', 'Ab'), ('aB', 'aB', 'aB'), ('ab ', 'ab ', 'ab '), ('Ä', 'Ä', 'Ä'), ('ä', 'ä', 'ä');
+              $index
+            '''),
+          ).table('t');
+          List<int> ids(String column, String value) => [
+            for (final row in t.where({column: value})) row.rowid,
+          ]..sort();
+          expect(
+            [ids('a', 'AB'), ids('b', 'ab'), ids('c', 'ab')],
+            [
+              [1, 2],
+              [3],
+              isEmpty,
+            ],
+            reason: encoding + index,
+          );
+          expect(
+            [ids('a', 'ab '), ids('b', 'Ab   '), ids('c', 'ab ')],
+            [
+              [3],
+              [1],
+              [3],
+            ],
+            reason: encoding + index,
+          );
+          expect(
+            [ids('a', 'ä'), ids('b', 'ä '), ids('c', 'ä')],
+            [
+              [5],
+              [5],
+              [5],
+            ],
+            reason: encoding + index,
+          );
+        }
+      }
+    });
+
+    test('it reads only what it needs', () {
+      final path = make('''
+        PRAGMA page_size=1024;
+        CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE, c);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) INSERT INTO t SELECT i, i * 3, i FROM n;
+      ''');
+      final [root, index] = [for (final row in open(path).table('sqlite_schema').rows) row['rootpage']! as int];
+      final pages = File(path).lengthSync() ~/ 1024;
+      // One page in ten is damaged, but neither root.
+      for (var page = 10; page <= pages; page += 10) {
+        if (page != root && page != index) damage(path, 1024 * (page - 1), List.filled(1024, 0xff));
+      }
+      final t = open(path).table('t');
+      var byRowid = 0, byIndex = 0;
+      for (var i = 1; i <= 20000; i += 97) {
+        try {
+          expect(t.row(i)!['c'], i);
+          byRowid++;
+          expect(t.where({'b': 3 * i}).single['a'], i);
+          byIndex++;
+        } on DatabaseException catch (exception) {
+          expect(exception.problem, Problem.damaged);
+        }
+      }
+      expect([byRowid, byIndex], everyElement(greaterThan(100)));
+      // Nobody can go through all of it.
+      expect(() => t.where({'c': 5}).length, throwsProblem(.damaged));
+      expect(() => t.rows.length, throwsProblem(.damaged));
+    });
+
+    test('many rows for one value', () {
+      final t = open(
+        make('''
+          CREATE TABLE t(a, b);
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000) INSERT INTO t SELECT i % 3, i FROM n;
+          CREATE INDEX i ON t(a DESC);
+        '''),
+      ).table('t');
+      final found = t.where({'a': 1});
+      expect(found.map((row) => row['b']), [for (var i = 1; i <= 30000; i += 3) i]);
+      // It reads them anew each time.
+      expect([found.length, found.first['b'], found.last['b']], [10000, 1, 29998]);
+    });
+
+    test('an index of many columns', () {
+      final columns = [for (var i = 0; i < 150; i++) 'c$i'];
+      final t = open(
+        make('''
+          CREATE TABLE t(${columns.join(', ')});
+          INSERT INTO t VALUES(${columns.join(', ').replaceAll('c', '')}), (${columns.map((name) => "'$name${' long' * 30}'").join(', ')});
+          CREATE INDEX i ON t(${columns.join(', ')});
+        '''),
+      ).table('t');
+      expect(t.where({for (final (i, name) in columns.indexed) name: i}).single.rowid, 1);
+      expect(t.where({for (final name in columns) name: '$name${' long' * 30}'}).single.rowid, 2);
+      expect(t.where({for (final name in columns) name: name}), isEmpty);
+    });
+
+    test('a value of a generated column', () {
+      final database = open(
+        make('''
+          CREATE TABLE t(a INT, b INT AS (a * 2), c INT AS (a * 3) STORED);
+          INSERT INTO t VALUES(1), (2), (3);
+          CREATE INDEX i ON t(b);
+          CREATE TABLE u(a INT, b INT AS (a * 2));
+        '''),
+      );
+      expect(database.table('t').where({'b': 4}).single['a'], 2);
+      expect(database.table('t').where({'c': 9}).single['a'], 3);
+      expect(() => database.table('u').where({'b': 4}), throwsUnsupportedError);
+    });
+
+    test('a collation that is not one of SQLite', () {
+      final path = make('''
+CREATE TABLE t(a TEXT COLLATE NOCASE, b);
+INSERT INTO t VALUES('x', 1), (NULL, 2);
+CREATE INDEX i ON t(a);
+.dbconfig defensive off
+PRAGMA writable_schema=ON;
+UPDATE sqlite_schema SET sql = replace(sql, 'NOCASE', 'phone');
+''');
+      final t = open(path).table('t');
+      expect(() => t.where({'a': 'x'}), throwsUnsupportedError);
+      expect(t.where({'a': null}).single['b'], 2);
+      expect(t.where({'b': 1}).single['a'], 'x');
+    });
+
+    test('an index that is no help', () {
+      final t = open(
+        make('''
+          CREATE TABLE t(a, b);
+          INSERT INTO t VALUES(1, 1), (1, 2), (2, 3), (-1, 4);
+          CREATE INDEX part ON t(a) WHERE b > 1;
+          CREATE INDEX sizes ON t(abs(a));
+        '''),
+      ).table('t');
+      expect(t.where({'a': 1}).map((row) => row['b']), [1, 2]);
+    });
+
+    test('what nobody can look for', () {
+      final t = open(make(people)).table('person');
+      expect(() => t.where({'nobody': 1}), throwsArgumentError);
+      expect(() => t.where({'name': true}), throwsArgumentError);
+      expect(() => t.where({'name': DateTime(2026)}), throwsArgumentError);
+    });
+
+    test('a blob that changes later', () {
+      final t = open(make(people)).table('person'), photo = Uint8List.fromList([1, 2]);
+      final found = t.where({'photo': photo});
+      photo[0] = 9;
+      expect(found.single['name'], 'Ada');
+    });
+  });
+
+  group('a table WITHOUT ROWID:', () {
+    const keyed = '''
+      CREATE TABLE keyed(n INT, word TEXT COLLATE NOCASE, weight REAL DEFAULT 5, place INT, PRIMARY KEY(place DESC, word)) WITHOUT ROWID;
+      INSERT INTO keyed VALUES(1, 'b', 1.5, 1), (2, 'A', 2, 1), (3, 'c', 2, 2);
+      ALTER TABLE keyed ADD COLUMN later DEFAULT 'new';
+      CREATE INDEX weights ON keyed(weight);
+    ''';
+
+    test('its rows are in the order of the key', () {
+      final table = open(make(keyed)).table('keyed');
+      expect(table.rows.map((row) => row['n']), [3, 2, 1]);
+      expect(table.rows.last, {'n': 1, 'word': 'b', 'weight': 1.5, 'place': 1, 'later': 'new'});
+      expect(table.rows.first['weight'], isA<double>());
+    });
+
+    test('its rows by their values', () {
+      final table = open(make(keyed)).table('keyed');
+      List<Object?> numbers(Map<String, Object?> values) =>
+          [for (final row in table.where(values)) row['n']]..sort((a, b) => (a! as int) - (b! as int));
+      expect(numbers({'place': 1}), [1, 2]);
+      expect(numbers({'place': 1, 'word': 'a'}), [2]);
+      expect(numbers({'word': 'B', 'place': 1.0}), [1]);
+      expect(numbers({'word': 'C'}), [3]);
+      expect(numbers({'weight': 2}), [2, 3]);
+      expect(numbers({'later': 'new', 'place': 2}), [3]);
+      expect(numbers({'later': 'old'}), isEmpty);
+    });
+
+    test('it has no rowids', () {
+      final table = open(make(keyed)).table('keyed');
+      expect(table.hasRowids, isFalse);
+      expect(() => table.row(1), throwsUnsupportedError);
+      expect(() => table.rows.first.rowid, throwsUnsupportedError);
+      expect(() => table.where({'place': 1}).first.rowid, throwsUnsupportedError);
+    });
+
+    test('an integer as its key is no rowid', () {
+      final table = open(
+        make('CREATE TABLE t(a, id INTEGER PRIMARY KEY) WITHOUT ROWID; INSERT INTO t VALUES(5, 2), (6, 1);'),
+      ).table('t');
+      expect(table.columns.map((column) => column.isRowid), [false, false]);
+      expect(table.rows.map((row) => row.values.toList()), [
+        [6, 1],
+        [5, 2],
+      ]);
+      expect(table.where({'id': 2}).single['a'], 5);
+    });
+  });
+
   test('a blob is a copy', () {
     final row = open(make(people)).table('person').rows.first;
     (row['photo']! as Uint8List)[0] = 9;
@@ -123,14 +497,12 @@ void main() {
     final database = open(
       make('''
         CREATE VIEW seen AS SELECT 1;
-        CREATE TABLE keyed(word TEXT PRIMARY KEY, n) WITHOUT ROWID;
         CREATE TABLE sums(a INT, b AS (a + 1), c INT);
         INSERT INTO sums(a, c) VALUES(1, 3);
         ALTER TABLE sums ADD COLUMN d DEFAULT (5 IS NULL);
       '''),
     );
     expect(() => database.table('seen'), throwsUnsupportedError);
-    expect(() => database.table('keyed').rows, throwsUnsupportedError);
     final row = database.table('sums').rows.single;
     expect([row['a'], row['c']], [1, 3]);
     expect(() => row['b'], throwsUnsupportedError);
@@ -234,6 +606,8 @@ void main() {
     expect(database.tables, hasLength(1));
     // Nothing more can be read.
     expect(iterator.moveNext, throwsStateError);
+    expect(() => table.row(1), throwsStateError);
+    expect(() => table.where({'name': 'Ada'}).first, throwsStateError);
     expect(() => table.rows.first, throwsStateError);
     expect(() => database.userVersion, throwsStateError);
   });
@@ -277,7 +651,10 @@ void main() {
     final path = make(people);
     // Without finalizers there would be no file left to open after a few hundred.
     for (var i = 0; i < 20000; i++) {
-      Database.open(path).table('person').rows.iterator.moveNext();
+      final person = Database.open(path).table('person');
+      person.rows.iterator.moveNext();
+      person.row(1);
+      person.where({'name': 'Ada'}).iterator.moveNext();
     }
   });
 }

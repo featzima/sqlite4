@@ -1,10 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.btree.crate.given use payload-read_overflow-given, scan-impl-Scan-next-given
-from Rattle.btree.specs use AreSound, append, left, most_levels, overflow, pending, whole, work
-from RattleGenerated.Prelude use List, length, true, ◌≡◌
+from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌, ◌+◌
+from Rattle.btree.crate.given use
+    payload-read_overflow-given, scan-impl-Scan-next-given, search-first_entry-given, search-impl-Scan-search-given,
+    seek-impl-Scan-seek-given, seek-search-given
+from Rattle.btree.specs use
+    AreSorted, AreSound, Ascends, IsAbove, IsAboveKey, IsSame, IsTable, Stands, append, entry_at, left_in, lowest, most_levels,
+    overflow, pending, whole, whole_tree, work
+from Rattle.page.specs use key
+from RattleGenerated.Prelude use List, Ok, Some, false, length, true, ℤ, ◌<ℤ◌, ◌≡◌
 
 -- With the rest of the overflow pages, the buffer has the whole record. Each page takes at least one byte of what is left,
 -- so there are never more of them than bytes.
@@ -24,7 +29,7 @@ payload-read_overflow g = record {
 abbrev pub scan-impl-Scan-next {𝓁} : (g : _) → scan-impl-Scan-next-given {𝓁, _} g
 scan-impl-Scan-next g = record {
   loop-self = λ now.
-    (now.self.old.layout ≡ now.args.self.old.layout)
+    IsSame now.args.self.old now.self.old
     × (now.self.old.has_begun ≡ true)
     × (length now.self.old.places ≤ 20)
     × AreSound now.self.old.places
@@ -32,7 +37,79 @@ scan-impl-Scan-next g = record {
     × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
     × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
     × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
-      → left now.args.self.old.layout (g.P-Pages.disk world) now.args.self.old.root now.args.self.old.has_begun now.args.self.old.places
-        ≡ pending most_levels now.self.old.layout (g.P-Pages.disk world) now.self.old.places whole);
+      → left_in (g.P-Pages.disk world) now.args.self.old
+        ≡ pending most_levels now.self.old.layout (g.P-Pages.disk world) now.self.old.is_index now.self.old.places whole);
   loop-self-measure = λ now. work 20 now.self.places;
+}
+
+-- All cells below `low` come before the rowid, and all from `high` on behind it.
+abbrev pub seek-search {𝓁} : seek-search-given {𝓁, _}
+seek-search = record {
+  loop-low = λ now.
+    (now.low ≤ now.high) × (now.high ≤ now.args.node.now.count)
+    × (Ascends now.args.layout.now now.args.node.now now.args.bytes.now
+      → ((before : ℕ) (at : ℤ) → before < now.low
+            → key now.args.layout.now now.args.node.now now.args.bytes.now before ≡ Some at → at <ℤ now.args.rowid)
+        × ((after : ℕ) (at : ℤ) → now.high ≤ after → after < now.args.node.now.count
+            → key now.args.layout.now now.args.node.now now.args.bytes.now after ≡ Some at → now.args.rowid <ℤ at));
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+-- Each time the search is one level further down.
+abbrev pub seek-impl-Scan-seek {𝓁} : (g : _) → seek-impl-Scan-seek-given {𝓁, _} g
+seek-impl-Scan-seek g = record {
+  loop-self = λ now.
+    IsSame now.args.self.old now.self.old
+    × (now.self.old.has_begun ≡ true)
+    × (length now.self.old.places ≤ 20)
+    × AreSound now.self.old.places
+    × (g.P-Pages.size now.pages.old ≡ now.args.self.old.layout.page_size)
+    × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
+      → IsTable now.args.self.old.layout (g.P-Pages.disk world) now.args.self.old.root
+      → IsAbove now.args.rowid now.args.self.old.layout (g.P-Pages.disk world)
+          (whole_tree now.args.self.old.layout (g.P-Pages.disk world) false now.args.self.old.root) now.self.old.places now.is_root
+          now.number);
+  loop-self-measure = λ now. 20 - length now.self.places;
+}
+
+-- ---- A search in an index
+
+-- The entry before `low` is lower than the key, and the one at `high` isn't.
+abbrev pub search-first_entry {𝓁} : (g : _) → search-first_entry-given {𝓁, _} g
+search-first_entry g = record {
+  loop-low = λ now.
+    (now.low ≤ now.high) × (now.high ≤ now.args.node.now.count)
+    × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
+      → ((before : ℕ) → before + 1 ≡ now.low
+            → Stands (g.K-Wanted.order now.args.key.now)
+                (entry_at now.args.layout.now (g.P-Pages.disk world) now.args.node.now (g.P-Pages.disk world now.args.number)
+                  before) (Ok true))
+        × (now.high < now.args.node.now.count
+            → Stands (g.K-Wanted.order now.args.key.now)
+                (entry_at now.args.layout.now (g.P-Pages.disk world) now.args.node.now (g.P-Pages.disk world now.args.number)
+                  now.high) (Ok false)));
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub search-impl-Scan-search {𝓁} : (g : _) → search-impl-Scan-search-given {𝓁, _} g
+search-impl-Scan-search g = record {
+  loop-self = λ now.
+    IsSame now.args.self.old now.self.old
+    × (now.self.old.has_begun ≡ true)
+    × (length now.self.old.places ≤ 20)
+    × AreSound now.self.old.places
+    × (g.P-Pages.size now.pages.old ≡ now.args.self.old.layout.page_size)
+    × (g.P-Pages.size now.pages.old ≡ g.P-Pages.size now.args.pages.old)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world → g.P-Pages.fits now.args.pages.old world)
+    × ((world : g.P-Pages.World) → g.P-Pages.fits now.pages.old world
+      → AreSorted (g.K-Wanted.order now.args.key.now) lowest
+          (whole_tree now.args.self.old.layout (g.P-Pages.disk world) true now.args.self.old.root)
+      → IsAboveKey (g.K-Wanted.order now.args.key.now) now.args.self.old.layout (g.P-Pages.disk world)
+          (whole_tree now.args.self.old.layout (g.P-Pages.disk world) true now.args.self.old.root) now.self.old.places now.is_root
+          now.number);
+  loop-self-measure = λ now. 20 - length now.self.places;
 }

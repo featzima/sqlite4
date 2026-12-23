@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "keys",
+    deps = [
+        "//crates/btree",
+        "//crates/rowcodec",
+        "@rattle//library/std",
+    ],
+)

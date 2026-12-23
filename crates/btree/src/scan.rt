@@ -1,33 +1,35 @@
-//! Goes through a table's rows.
+//! Goes through the rows of a table, or the entries of an index.
 
 use crate::payload::read;
 use crate::{Pages, Place, Step, is_page};
-use page::Layout;
+use page::{Item, Layout};
 
 ghost { from Rattle.page.specs use node as node_of };
 
 /// SQLite takes a tree with more levels than this to be damaged.
 const LEVELS: usize = 20;
 
-/// What is left of a table.
+/// What is left of a table or an index.
 #[derive(Drop)]
 pub struct Scan {
-    layout: Layout,
-    root: u32,
-    has_begun: bool,
-    places: Vec<Place>,
+    pub(super) layout: Layout,
+    is_index: bool,
+    pub(super) root: u32,
+    pub(super) has_begun: bool,
+    pub(super) places: Vec<Place>,
     ghost sound: { (length places ≤ 20) × specs.AreSound places },
     ghost fresh: { has_begun ≡ false → places ≡ [] },
 }
 
 impl Scan {
-    pub fn new(layout: Layout, root: u32) -> Scan
-        ensures layout { result.layout ≡ layout }
+    pub fn new(layout: Layout, is_index: bool, root: u32) -> Scan
+        ensures same { (result.layout ≡ layout) × (result.is_index ≡ is_index) × (result.root ≡ root) }
         ensures rows {
-            (disk : ℕ → List ℕ) → specs.left result.layout disk result.root result.has_begun result.places ≡ specs.table layout disk root
+            (disk : ℕ → List ℕ)
+            → specs.left layout disk is_index root result.has_begun result.places ≡ specs.whole_tree layout disk is_index root
         }
     {
-        Scan { layout, root, has_begun: false, places: Vec::new() }
+        Scan { layout, is_index, root, has_begun: false, places: Vec::new() }
     }
 
     #[inline]
@@ -37,13 +39,30 @@ impl Scan {
         self.layout.page_size
     }
 
+    #[inline]
+    pub fn is_index(&self) -> bool
+        ensures { result ≡ self.now.is_index }
+    {
+        self.is_index
+    }
+
+    /// Leaves nothing to give.
+    pub fn stop(&mut self)
+        ensures same { specs.IsSame self.old self.new }
+        ensures rows { (disk : ℕ → List ℕ) → specs.left_in disk self.new ≡ specs.whole }
+    {
+        self.places.clear();
+        self.has_begun = true;
+    }
+
     /// Goes down to a page, or says why it can't.
-    fn enter<P: Pages>(&mut self, pages: &mut P, number: u32, is_root: bool) -> Option<Step>
+    pub(super) fn enter<P: Pages>(&mut self, pages: &mut P, number: u32, is_root: bool) -> Option<Step>
         requires begun { self.old.has_begun ≡ true }
         requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
         ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
         ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
-        ensures same { (self.new.layout ≡ self.old.layout) × (self.new.root ≡ self.old.root) × (self.new.has_begun ≡ true) }
+        ensures same { specs.IsSame self.old self.new }
+        ensures begun { self.new.has_begun ≡ true }
         ensures places {
             elim result [
               | None ↦ (length self.old.places < 20) × (0 < number)
@@ -53,7 +72,7 @@ impl Scan {
         }
         ensures rows {
             (world : P-Pages.World) → P-Pages.fits pages.new world
-            → specs.Enters self.old.layout (P-Pages.disk world) (20 - length self.old.places) is_root number result
+            → specs.Enters self.old.layout (P-Pages.disk world) self.old.is_index (20 - length self.old.places) is_root number result
         }
     {
         if self.places.len() >= LEVELS || !is_page(&self.layout, number) {
@@ -65,6 +84,9 @@ impl Scan {
         let Some(node) = page::node(&self.layout, number, bytes) else {
             return Some(Step::Damaged);
         };
+        if node.is_index != self.is_index {
+            return Some(Step::Damaged);
+        }
         // Only a root may have no cells: that of an empty table, or the first page while it has a single child.
         if node.count == 0 && !(is_root && (node.is_leaf || number == 1)) {
             return Some(Step::Damaged);
@@ -80,12 +102,13 @@ impl Scan {
         requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
         ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
         ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
-        ensures same { (self.new.layout ≡ self.old.layout) × (self.new.has_begun ≡ true) }
+        ensures same { specs.IsSame self.old self.new }
+        ensures begun { self.new.has_begun ≡ true }
         ensures less { result ≡ None → specs.work 20 self.new.places < specs.work 20 self.old.places }
         ensures rows {
             (world : P-Pages.World) → P-Pages.fits pages.new world
-            → specs.GoesOn (specs.pending 20 self.old.layout (P-Pages.disk world) self.old.places specs.whole) result buffer.new
-                (specs.pending 20 self.old.layout (P-Pages.disk world) self.new.places specs.whole)
+            → specs.GoesOn (specs.pending 20 self.old.layout (P-Pages.disk world) self.old.is_index self.old.places specs.whole) result
+                buffer.new (specs.pending 20 self.old.layout (P-Pages.disk world) self.old.is_index self.new.places specs.whole)
         }
     {
         let depth = self.places.len();
@@ -105,8 +128,7 @@ impl Scan {
             → (bytes.now ≡ P-Pages.disk world place.number)
                 × (node_of self.old.layout place.number (P-Pages.disk world place.number) ≡ Some node)
         };
-        let end = if node.is_leaf { node.count } else { node.count + 1 };
-        if place.next >= end {
+        if place.next >= page::items(&node) {
             self.places.truncate(depth - 1);
             return None;
         }
@@ -115,13 +137,10 @@ impl Scan {
             specs.IsLast (take (depth - 1) args.self.old.places) self.old.places
                 (record { number = place.number; next = place.next + 1 })
         };
-        if !node.is_leaf {
-            let child = page::child(&self.layout, &node, bytes, place.next);
-            return self.enter(pages, child, false);
-        }
-        let start = page::pointer(&self.layout, &node, bytes, place.next);
-        let Some(cell) = page::cell(&self.layout, bytes, start) else {
-            return Some(Step::Damaged);
+        let cell = match page::item(&self.layout, &node, bytes, place.next) {
+            Item::Child(number) => return self.enter(pages, number, false),
+            Item::Entry(cell) => cell,
+            Item::Lost => return Some(Step::Damaged),
         };
         if let Some(end) = read(&self.layout, pages, place.number, &cell, buffer) {
             return Some(end);
@@ -134,11 +153,10 @@ impl Scan {
         requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
         ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
         ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
-        ensures layout { self.new.layout ≡ self.old.layout }
+        ensures same { specs.IsSame self.old self.new }
         ensures rows {
             (world : P-Pages.World) → P-Pages.fits pages.new world
-            → specs.Gives (specs.left self.old.layout (P-Pages.disk world) self.old.root self.old.has_begun self.old.places) result
-                buffer.new (specs.left self.new.layout (P-Pages.disk world) self.new.root self.new.has_begun self.new.places)
+            → specs.Gives (specs.left_in (P-Pages.disk world) self.old) result buffer.new (specs.left_in (P-Pages.disk world) self.new)
         }
     {
         if !self.has_begun {

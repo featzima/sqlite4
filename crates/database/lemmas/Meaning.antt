@@ -1,0 +1,212 @@
+-- What the contracts of a search mean for a table: it finds a row exactly if a pass through the whole table would.
+
+from Rattle.btree.specs use AreSorted, Each, IsTable, IsWhole, Rows, damaged, lowest, record_at, row, whole, whole_tree
+from Rattle.btree.specs.Lemmas.Ascending use Ascend, each-with, own_record, table-ascends
+from Rattle.btree.specs.Lemmas.Order use each-weaker
+from Rattle.btree.specs.Lemmas.Sorted use first_of, sorted_whole
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_tie
+from Rattle.database.specs use IsGoodTable, all_equal, disk, entries_in, found_in, layout_of, led_to, rows_in
+from Rattle.keys.specs use rowid_of
+from Rattle.page.types use Layout, Problem
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, refl, true, ℕ, ℤ, ◌∷◌, ◌≡◌, ◌≢◌, ◌↔◌
+from RattleIntegers.Integer use eqb_ℤ
+from std.List use Mem, Perm, eq-or-mem_of_mem-cons, filter_map, map, mem-cons_of_mem, mem-cons_self, not-mem-nil
+use std.List.Perm
+from std.Logic use inl, inr, ∥∥₁_elim
+from std.Option use Option-elim
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The rows as a list
+abbrev pub listed : Rows → List (ℤ × List ℕ)
+listed whole = []
+listed damaged = []
+listed (row rowid bytes rest) = (rowid, bytes) ∷ listed rest
+
+-- Whether an index has one entry for each row of a table and no others, in whatever order. `entry_of` makes the entry of a
+-- row. It ends with the rowid.
+abbrev pub IsIndexOf : (entry_of : ℤ → List ℕ → List ℕ) → (table entries : Rows) → Type 0
+IsIndexOf entry_of table entries =
+    Perm (map (λ it. it.1) (listed entries)) (map (λ it. entry_of it.0 it.1) (listed table))
+    × Each (λ rowid bytes. rowid_of (entry_of rowid bytes) ≡ Some rowid) table
+
+-- What a pass through the table keeps: the rows whose entries equal the key.
+abbrev pub matching : (entry_of : ℤ → List ℕ → List ℕ) → (order : List ℕ → Option Ordering) → ℤ × List ℕ → Option (ℤ × List ℕ)
+matching entry_of order it = cond (is_tie (order (entry_of it.0 it.1))) (Some it) None
+
+-- ---- By an entry
+
+-- The row that an entry leads to
+abbrev row_of : (table : Rows) → (entry : List ℕ) → Option (ℤ × List ℕ)
+row_of table entry =
+    elim (rowid_of entry) [
+      | None ↦ None
+      | Some rowid ↦ elim (record_at rowid table) [ None ↦ None | Some bytes ↦ Some (rowid, bytes) ]
+    ]
+
+abbrev lead : (order : List ℕ → Option Ordering) → (table : Rows) → (entry : List ℕ) → Option (ℤ × List ℕ)
+lead order table entry = cond (is_tie (order entry)) (row_of table entry) None
+
+abbrev Leads : (order : List ℕ → Option Ordering) → (table entries : Rows) → Type 0
+Leads order table entries =
+    IsWhole (led_to table (all_equal order entries))
+    × (listed (led_to table (all_equal order entries)) ≡ filter_map (lead order table) (map (λ it. it.1) (listed entries)))
+
+leads : (order : List ℕ → Option Ordering) (table entries : Rows) → IsWhole entries
+    → Each (λ _ entry. order entry ≢ None) entries → Each (λ _ entry. row_of table entry ≢ None) entries
+    → Leads order table entries
+unfolding filter_map
+leads order table whole _ _ _ = (tt, refl)
+leads order table damaged never _ _ = absurd never
+leads order table (row any entry rest) ends compared has =
+    by_order (order entry) refl (leads order table rest ends compared.1 has.1)
+  where
+    by_record : (rowid : ℤ) (found : Option (List ℕ)) → record_at rowid table ≡ found → rowid_of entry ≡ Some rowid
+        → order entry ≡ Some Equal → Leads order table rest → Leads order table (row any entry rest)
+    by_record rowid None none is equals later = absurd (has.0 (rw (is, none) refl))
+    by_record rowid (Some bytes) found is equals later =
+        rw (equals, is, found) (later.0, ap (λ it. (rowid, bytes) ∷ it) later.1)
+    by_rowid : (found : Option ℤ) → rowid_of entry ≡ found → order entry ≡ Some Equal → Leads order table rest
+        → Leads order table (row any entry rest)
+    by_rowid None none equals later = absurd (has.0 (rw none refl))
+    by_rowid (Some rowid) is equals later = by_record rowid (record_at rowid table) refl is equals later
+    by_order : (found : Option Ordering) → order entry ≡ found → Leads order table rest → Leads order table (row any entry rest)
+    by_order None none _ = absurd (compared.0 none)
+    by_order (Some Less) is later = rw is later
+    by_order (Some Equal) is later = by_rowid (rowid_of entry) refl is later
+    by_order (Some Greater) is later = rw is later
+
+same_first : (test : Bool) (it : ℤ × List ℕ) (a b : List (ℤ × List ℕ)) → a ≡ b
+    → Option-elim (cond test (Some it) None) a (λ first. first ∷ a) ≡ Option-elim (cond test (Some it) None) b (λ first. first ∷ b)
+unfolding Option-elim
+same_first true it a b same = ap (λ rest. it ∷ rest) same
+same_first false it a b same = same
+
+matches : (entry_of : ℤ → List ℕ → List ℕ) (order : List ℕ → Option Ordering) (table rows : Rows)
+    → Each (λ rowid bytes. row_of table (entry_of rowid bytes) ≡ Some (rowid, bytes)) rows
+    → filter_map (lead order table) (map (λ it. entry_of it.0 it.1) (listed rows))
+      ≡ filter_map (matching entry_of order) (listed rows)
+unfolding filter_map
+matches entry_of order table whole _ = refl
+matches entry_of order table damaged _ = refl
+matches entry_of order table (row rowid bytes rest) all =
+    rw all.0
+        (same_first (is_tie (order (entry_of rowid bytes))) (rowid, bytes)
+            (filter_map (lead order table) (map (λ it. entry_of it.0 it.1) (listed rest)))
+            (filter_map (matching entry_of order) (listed rest)) (matches entry_of order table rest all.1))
+
+in_map : (f : ℤ × List ℕ → List ℕ) (Has : List ℕ → Type 0) → ((entry : List ℕ) → IsProp (Has entry)) → (rows : Rows)
+    → Each (λ rowid bytes. Has (f (rowid, bytes))) rows → (entry : List ℕ) → Mem entry (map f (listed rows)) → Has entry
+in_map f Has prop whole _ entry there = absurd (not-mem-nil there)
+in_map f Has prop damaged _ entry there = absurd (not-mem-nil there)
+in_map f Has prop (row rowid bytes rest) all entry there =
+    ∥∥₁_elim (eq-or-mem_of_mem-cons there) (prop entry)
+        (λ way. elim way [ inl same ↦ subst Has (sym same) all.0 | inr later ↦ in_map f Has prop rest all.1 entry later ])
+
+for_each : (Has : List ℕ → Type 0) (entries : Rows)
+    → ((entry : List ℕ) → Mem entry (map (λ it. it.1) (listed entries)) → Has entry) → Each (λ _ entry. Has entry) entries
+for_each Has whole _ = tt
+for_each Has damaged _ = tt
+for_each Has (row _ entry rest) all =
+    (all entry mem-cons_self, for_each Has rest (λ other there. all other (mem-cons_of_mem entry there)))
+
+has_row : (table : Rows) (entry : List ℕ) → IsProp (row_of table entry ≢ None)
+has_row table entry = hlevel
+
+compared : (order : List ℕ → Option Ordering) (least : Ordering) (entries : Rows) → AreSorted order least entries
+    → Each (λ _ entry. order entry ≢ None) entries
+compared order least whole _ = tt
+compared order least damaged _ = tt
+compared order least (row any entry rest) sorted =
+    let first = first_of order least any entry rest sorted in
+    (λ none. absurd (cc only (none, first.1)), compared order first.0 rest first.3)
+
+finds_rows : (entry_of : ℤ → List ℕ → List ℕ) (order : List ℕ → Option Ordering) (table entries : Rows)
+    → Ascend table → IsIndexOf entry_of table entries → AreSorted order lowest entries
+    → IsWhole (led_to table (all_equal order entries))
+      × Perm (listed (led_to table (all_equal order entries))) (filter_map (matching entry_of order) (listed table))
+finds_rows entry_of order table entries ascends (made, numbered) sorted =
+    let back : Each (λ rowid bytes. row_of table (entry_of rowid bytes) ≡ Some (rowid, bytes)) table =
+        each-with (λ rowid bytes. rowid_of (entry_of rowid bytes) ≡ Some rowid)
+            (λ rowid bytes. record_at rowid table ≡ Some bytes)
+            (λ rowid bytes. row_of table (entry_of rowid bytes) ≡ Some (rowid, bytes))
+            (λ rowid bytes is found. rw (is, found) refl) table numbered (own_record table ascends) in
+    let has : Each (λ _ entry. row_of table entry ≢ None) entries =
+        for_each (λ entry. row_of table entry ≢ None) entries
+            (λ entry there.
+                in_map (λ it. entry_of it.0 it.1) (λ other. row_of table other ≢ None) (has_row table) table
+                    (each-weaker (λ rowid bytes. row_of table (entry_of rowid bytes) ≡ Some (rowid, bytes))
+                        (λ rowid bytes. row_of table (entry_of rowid bytes) ≢ None)
+                        (λ rowid bytes is none. absurd (cc only (is, none))) table back)
+                    entry (Perm.subset made entry there)) in
+    let led = leads order table entries (sorted_whole order lowest entries sorted) (compared order lowest entries sorted) has in
+    (led.0,
+      subst (λ found. Perm found (filter_map (matching entry_of order) (listed table))) (sym led.1)
+          (subst (λ found. Perm (filter_map (lead order table) (map (λ it. it.1) (listed entries))) found)
+              (matches entry_of order table table back) (Perm.filter_map (lead order table) made)))
+
+-- ---- In a file
+
+ascends_in : (content : List ℕ) (root : ℕ) → IsGoodTable content root → Ascend (rows_in content root)
+ascends_in content root good = by_layout (layout_of content) good
+  where
+    by_layout : (found : Result Layout Problem)
+        → elim found [ Ok layout ↦ IsTable layout (disk layout.page_size content) root | Err _ ↦ ⊥ ]
+        → Ascend (elim found [ Ok layout ↦ whole_tree layout (disk layout.page_size content) false root | Err _ ↦ damaged ])
+    by_layout (Ok layout) good = table-ascends layout (disk layout.page_size content) root good
+    by_layout (Err _) never = absurd never
+
+picks : (Has : Rows → Type 0) (test : Bool) (a b : Rows) → test ≡ false → Has b → Has (cond test a b)
+picks Has test a b is has = rw is has
+
+-- A search by an index gives exactly the rows that a pass through the table would keep, each once.
+pub found_rows : (content : List ℕ) (entry_of : ℤ → List ℕ → List ℕ) (order : List ℕ → Option Ordering) (index table : ℕ)
+    → eqb table 0 ≡ false → IsGoodTable content table
+    → IsIndexOf entry_of (rows_in content table) (entries_in content index)
+    → AreSorted order lowest (entries_in content index)
+    → IsWhole (found_in content order index table)
+      × Perm (listed (found_in content order index table))
+          (filter_map (matching entry_of order) (listed (rows_in content table)))
+found_rows content entry_of order index table some good made sorted =
+    picks (λ found. IsWhole found × Perm (listed found) (filter_map (matching entry_of order) (listed (rows_in content table))))
+        (eqb table 0) (all_equal order (entries_in content index))
+        (led_to (rows_in content table) (all_equal order (entries_in content index))) some
+        (finds_rows entry_of order (rows_in content table) (entries_in content index) (ascends_in content table good) made
+            sorted)
+
+-- ---- By a rowid
+
+there : (rowid : ℤ) (bytes : List ℕ) (rows : Rows) → record_at rowid rows ≡ Some bytes → Mem (rowid, bytes) (listed rows)
+there rowid bytes whole never = absurd (cc only never)
+there rowid bytes damaged never = absurd (cc only never)
+there rowid bytes (row first other rest) found = by_test (eqb_ℤ first rowid) refl found (there rowid bytes rest)
+  where
+    by_test : (test : Bool) → eqb_ℤ first rowid ≡ test → cond test (Some other) (record_at rowid rest) ≡ Some bytes
+        → (record_at rowid rest ≡ Some bytes → Mem (rowid, bytes) (listed rest))
+        → Mem (rowid, bytes) ((first, other) ∷ listed rest)
+    by_test true same found _ =
+        let number : first ≡ rowid = grind only same in
+        let content : other ≡ bytes = cc only found in
+        rw (number, content) mem-cons_self
+    by_test false _ found later = mem-cons_of_mem (first, other) (later found)
+
+is_found : (rowid : ℤ) (bytes : List ℕ) (table rows : Rows)
+    → Each (λ rowid bytes. record_at rowid table ≡ Some bytes) rows → Mem (rowid, bytes) (listed rows)
+    → record_at rowid table ≡ Some bytes
+is_found rowid bytes table whole _ never = absurd (not-mem-nil never)
+is_found rowid bytes table damaged _ never = absurd (not-mem-nil never)
+is_found rowid bytes table (row _ _ rest) all has =
+    ∥∥₁_elim (eq-or-mem_of_mem-cons has) hlevel
+        (λ way.
+            elim way [
+              | inl same ↦ subst (λ it. record_at it.0 table ≡ Some it.1) (sym same) all.0
+              | inr later ↦ is_found rowid bytes table rest all.1 later
+            ])
+
+-- A search for a rowid finds a record exactly if the table has a row with both.
+pub found_row : (content : List ℕ) (root : ℕ) → IsGoodTable content root → (rowid : ℤ) (bytes : List ℕ)
+    → record_at rowid (rows_in content root) ≡ Some bytes ↔ Mem (rowid, bytes) (listed (rows_in content root))
+found_row content root good rowid bytes =
+    (there rowid bytes (rows_in content root),
+      is_found rowid bytes (rows_in content root) (rows_in content root)
+          (own_record (rows_in content root) (ascends_in content root good)))

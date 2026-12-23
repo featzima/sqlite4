@@ -1,0 +1,207 @@
+//! The command `lookups`: looks up rows in database files, by their rowids and by indexes. It does so with the functions
+//! that C calls. values.h, beside this folder, says what a file of lookups has, and how the answers are printed.
+
+use crate::mix;
+use std::io::Write;
+
+const FIRST_SUM: u64 = 0xcbf29ce484222325;
+
+struct Lookup<'a> {
+    /// 0 for the entries of the index itself
+    table: u32,
+    /// None if it goes by the rowid
+    index: Option<u32>,
+    rowid: i64,
+    orders: &'a [u8],
+    key: &'a [u8],
+}
+
+/// Rows that were made before, since many lookups can use the same ones.
+struct Finder<'a> {
+    table: u32,
+    index: Option<u32>,
+    orders: &'a [u8],
+    rows: Box<capi::Rows>,
+}
+
+fn small(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Reads the lookup at this place, and gives the place of the next one.
+fn next<'a>(all: &'a [u8], at: usize) -> (Lookup<'a>, usize) {
+    let table = small(all, at + 1);
+    if all[at] == b'r' {
+        let rowid = (small(all, at + 5) as u64 | (small(all, at + 9) as u64) << 32) as i64;
+        return (Lookup { table, index: None, rowid, orders: &[], key: &[] }, at + 13);
+    }
+    let orders = at + 10;
+    let size = orders + all[at + 9] as usize;
+    let key = size + 4;
+    let end = key + small(all, size) as usize;
+    (Lookup { table, index: Some(small(all, at + 5)), rowid: 0, orders: &all[orders..size], key: &all[key..end] }, end)
+}
+
+fn why(status: u32) -> &'static str {
+    match status {
+        101 => "end",
+        11 => "damaged",
+        10 => "failed",
+        14 => "can't open",
+        26 => "not a database",
+        264 => "has a log",
+        776 => "has a journal",
+        _ => panic!("no such status"),
+    }
+}
+
+/// Gives the place in the list of the rows that fit.
+fn prepare<'a>(finders: &mut Vec<Finder<'a>>, database: &capi::Database, it: &Lookup<'a>, columns: usize) -> usize {
+    let mut place = 0;
+    while place < finders.len() {
+        let one = &finders[place];
+        if one.table == it.table && one.index == it.index && one.orders == it.orders {
+            return place;
+        }
+        place += 1;
+    }
+    let rows = match it.index {
+        None => capi::rows_new(database, it.table, columns),
+        Some(index) => capi::rows_found(database, index, it.table, columns, it.orders).unwrap(),
+    };
+    finders.push(Finder { table: it.table, index: it.index, orders: it.orders, rows });
+    place
+}
+
+/// Adds up the rows that were read last.
+fn add_up(rows: &capi::Rows, columns: usize, mut sum: u64) -> u64 {
+    let numbers = capi::rows_numbers(rows);
+    let bytes = capi::rows_bytes(rows);
+    let wide = 2 * (columns + 2);
+    let mut row = 0;
+    while row < numbers.len() {
+        sum = mix(sum, &numbers[row + 1].to_le_bytes());
+        let mut place = row + 2;
+        while place < row + wide - 2 {
+            let (size, number) = (numbers[place] / 8, numbers[place + 1]);
+            let (kind, number, text) = match numbers[place] % 8 {
+                1 => (b'i', number, &bytes[..0]),
+                2 => (b'r', number, &bytes[..0]),
+                3 => (b't', 0, &bytes[number as usize..(number + size) as usize]),
+                4 => (b'b', 0, &bytes[number as usize..(number + size) as usize]),
+                _ => (b'n', 0, &bytes[..0]),
+            };
+            sum = mix(mix(mix(sum, &[kind]), &number.to_le_bytes()), &size.to_le_bytes());
+            sum = mix(sum, text);
+            place += 2;
+        }
+        sum = mix(sum, &numbers[place + 1].to_le_bytes());
+        row += wide;
+    }
+    sum
+}
+
+/// The answers to `together` lookups become one line, which says how the last one ended.
+pub fn look_up(file: &str, keys: &str, columns: usize, enough: usize, together: usize, out: &mut Vec<u8>) {
+    let name = file.rsplit('/').next().unwrap();
+    let all = std::fs::read(keys).unwrap();
+    let mut status = 0;
+    let Some(mut database) = capi::database_open(file.as_bytes(), &mut status) else {
+        writeln!(out, "{name}: {}", why(status)).unwrap();
+        return;
+    };
+    writeln!(out, "{name}:").unwrap();
+    let mut finders = Vec::new();
+    let (mut place, mut count, mut found, mut sum) = (0, 0, 0, FIRST_SUM);
+    while place < all.len() {
+        let (it, end) = next(&all, place);
+        place = end;
+        let which = prepare(&mut finders, &database, &it, columns);
+        let rows = &mut finders[which].rows;
+        // By a rowid it gives the next row, whether that has this rowid or a larger one.
+        let answer = if it.index == None {
+            capi::rows_from(rows, &mut database, it.rowid)
+        } else {
+            capi::rows_equal(rows, &mut database, it.key)
+        };
+        let status = loop {
+            let status = capi::rows_read(rows, &mut database, if it.index == None { 0 } else { enough });
+            found += capi::rows_numbers(rows).len() / (2 * (columns + 2));
+            sum = add_up(rows, columns, sum);
+            if status != 100 {
+                break status;
+            }
+            if it.index == None {
+                break 101;
+            }
+        };
+        // Whether a table has the rowid itself. Damage hides that.
+        let is_there = it.index == None && answer == 100 && status == 101;
+        sum = mix(mix(sum, &[if is_there { 1 } else { 0 }]), why(status).as_bytes());
+        count += 1;
+        if count % together == 0 || place >= all.len() {
+            writeln!(out, "{} {found} {sum:016x} {}", count - 1, why(status)).unwrap();
+            (found, sum) = (0, FIRST_SUM);
+        }
+    }
+}
+
+/// A sum over the rows that were read last, which takes less time than the other one.
+fn quick_sum(rows: &capi::Rows, wide: usize) -> u64 {
+    let numbers = capi::rows_numbers(rows);
+    let bytes = capi::rows_bytes(rows);
+    let mut sum = 0u64;
+    let mut row = 0;
+    while row < numbers.len() {
+        sum = sum.wrapping_add(numbers[row + 1] as u64);
+        let mut place = row + 2;
+        while place < row + wide - 2 {
+            let (size, number) = ((numbers[place] / 8) as usize, numbers[place + 1]);
+            sum = sum.wrapping_add(match numbers[place] % 8 {
+                1 | 2 => number as u64,
+                5 => 1,
+                _ => if size > 0 { size as u64 + bytes[number as usize + size - 1] as u64 } else { 0 },
+            });
+            place += 2;
+        }
+        row += wide;
+    }
+    sum
+}
+
+/// Does the same lookups many times, and only counts their rows and adds up what these have.
+pub fn time(file: &str, keys: &str, times: usize, columns: usize, out: &mut Vec<u8>) {
+    let all = std::fs::read(keys).unwrap();
+    let mut status = 0;
+    let mut database = capi::database_open(file.as_bytes(), &mut status).unwrap();
+    let mut finders = Vec::new();
+    let wide = 2 * (columns + 2);
+    let (mut count, mut sum) = (0, 0u64);
+    for _ in 0..times {
+        let mut place = 0;
+        while place < all.len() {
+            let (it, end) = next(&all, place);
+            place = end;
+            let which = prepare(&mut finders, &database, &it, columns);
+            let rows = &mut finders[which].rows;
+            let is_one = it.index == None;
+            let found = if is_one {
+                capi::rows_from(rows, &mut database, it.rowid)
+            } else {
+                capi::rows_equal(rows, &mut database, it.key)
+            };
+            if found != 100 {
+                continue;
+            }
+            loop {
+                let status = capi::rows_read(rows, &mut database, if is_one { 0 } else { 65536 });
+                count += capi::rows_numbers(rows).len() / wide;
+                sum = sum.wrapping_add(quick_sum(rows, wide));
+                if status != 100 || is_one {
+                    break;
+                }
+            }
+        }
+    }
+    writeln!(out, "{count} {sum}").unwrap();
+}

@@ -1,0 +1,175 @@
+//! Finds rows by their rowids, or by the values that an index has.
+
+use crate::Database;
+use btree::{Scan, Step, Wanted};
+use std::cmp::Ordering;
+use std::fs::logged::Logged;
+
+ghost { from Rattle.btree.specs use AreSorted, Finds, Gives, IsSame, Seeks, lowest };
+ghost { from Rattle.vfs.specs use Fits };
+
+/// What is left of the rows that a caller asked for.
+#[derive(Drop)]
+pub enum Cursor {
+    /// All rows of a tree from a place on
+    From(Scan),
+    /// The entries of an index that equal a key. In a table without rowids, these are its rows.
+    Entries(Scan),
+    /// The rows of the second tree, which is a table, that such entries of the first one lead to. The buffer is for an
+    /// entry.
+    Through(Scan, Scan, Vec<u8>),
+}
+
+impl<F: Logged> Database<F> {
+    /// Reads the record of the row with this rowid, and gives `Row`. If the table has none, this gives `End`.
+    pub fn find(&mut self, table: &mut Scan, rowid: i64, buffer: &mut Vec<u8>) -> Step
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { IsSame table.old table.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures row {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → specs.IsGood content table.old → Finds rowid (specs.all_in content table.old) result buffer.new
+        }
+    {
+        if table.is_index() || table.page_size() != self.pager.layout().page_size {
+            return Step::Failed;
+        }
+        table.find(&mut self.pager, rowid, buffer)
+    }
+
+    /// Goes to the place of a rowid, from which on `next` gives the rows. `Row` says that the first of them has this
+    /// rowid, and `End` that no row has it.
+    pub fn seek(&mut self, table: &mut Scan, rowid: i64) -> Step
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { IsSame table.old table.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → specs.IsGood content table.old
+            → Seeks rowid (specs.all_in content table.old) result (specs.left_in content table.new)
+        }
+    {
+        if table.is_index() || table.page_size() != self.pager.layout().page_size {
+            return Step::Failed;
+        }
+        table.seek(&mut self.pager, rowid)
+    }
+
+    /// Goes to the entries of an index that equal a key. A step says why it can't.
+    fn go_to<K: Wanted>(&mut self, index: &mut Scan, key: &K, buffer: &mut Vec<u8>) -> Option<Step>
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { IsSame index.old index.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → AreSorted (K-Wanted.order key.now) lowest (specs.all_in content index.old)
+            → specs.HasFound result (specs.equal (K-Wanted.order key.now) (specs.left_in content index.new))
+                (specs.all_equal (K-Wanted.order key.now) (specs.all_in content index.old))
+        }
+    {
+        if !index.is_index() || index.page_size() != self.pager.layout().page_size {
+            return Some(Step::Failed);
+        }
+        index.search(&mut self.pager, key, buffer)
+    }
+
+    /// Goes to the rows that a cursor finds for a key. A step says why it can't.
+    pub fn search<K: Wanted>(&mut self, cursor: &mut Cursor, key: &K, buffer: &mut Vec<u8>) -> Option<Step>
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { specs.IsAlike cursor.old cursor.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → specs.IsSorted content (K-Wanted.order key.now) cursor.old
+            → specs.HasFound result (specs.rows_left content (K-Wanted.order key.now) cursor.new)
+                (specs.rows_for content (K-Wanted.order key.now) cursor.old)
+        }
+    {
+        match cursor {
+            Cursor::From(_) => Some(Step::Failed),
+            Cursor::Entries(index) => self.go_to(index, key, buffer),
+            Cursor::Through(index, _, _) => self.go_to(index, key, buffer),
+        }
+    }
+
+    /// Gives the next entry of an index as long as it equals a key.
+    #[inline]
+    fn next_equal<K: Wanted>(&mut self, index: &mut Scan, key: &K, buffer: &mut Vec<u8>) -> Step
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { IsSame index.old index.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Gives (specs.equal (K-Wanted.order key.now) (specs.left_in content index.old)) result buffer.new
+                (specs.equal (K-Wanted.order key.now) (specs.left_in content index.new))
+        }
+    {
+        let rowid = match self.next(index, buffer) {
+            Step::Row(rowid) => rowid,
+            end => return end,
+        };
+        match key.compare(buffer) {
+            Some(Ordering::Equal) => Step::Row(rowid),
+            Some(Ordering::Greater) => {
+                index.stop();
+                Step::End
+            }
+            _ => {
+                index.stop();
+                Step::Damaged
+            }
+        }
+    }
+
+    /// Gives the next row of a cursor, and puts its record in place of what the buffer had. A cursor that looks for a key
+    /// needs the same one each time.
+    #[inline]
+    pub fn give<K: Wanted>(&mut self, cursor: &mut Cursor, key: &K, buffer: &mut Vec<u8>) -> Step
+        ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
+        ensures same { specs.IsAlike cursor.old cursor.new }
+        ensures earlier {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
+            → Fits (F-Logged.file self.old.pager.reader.file) content
+        }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content → specs.Trusts content cursor.old
+            → Gives (specs.rows_left content (K-Wanted.order key.now) cursor.old) result buffer.new
+                (specs.rows_left content (K-Wanted.order key.now) cursor.new)
+        }
+    {
+        match cursor {
+            Cursor::From(scan) => self.next(scan, buffer),
+            Cursor::Entries(index) => self.next_equal(index, key, buffer),
+            Cursor::Through(index, table, entry) => {
+                match self.next_equal(index, key, entry) {
+                    Step::Row(_) => {}
+                    end => return end,
+                }
+                if let Some(rowid) = keys::rowid(entry) {
+                    match self.find(table, rowid, buffer) {
+                        Step::Row(rowid) => return Step::Row(rowid),
+                        Step::Failed => return Step::Failed,
+                        _ => {}
+                    }
+                }
+                index.stop();
+                Step::Damaged
+            }
+        }
+    }
+}

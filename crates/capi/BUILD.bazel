@@ -7,8 +7,10 @@ rattle_library(
     name = "capi",
     deps = [
         "//crates/batch",
+        "//crates/btree",
         "//crates/bytes",
         "//crates/database",
+        "//crates/keys",
         "//crates/rowcodec",
         "//crates/sql_parse",
         "//crates/varint",

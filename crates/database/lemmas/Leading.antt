@@ -1,0 +1,25 @@
+-- From an entry of an index to a row of its table.
+
+from Rattle.btree.specs use IsSame, Rows, damaged, record_at, row
+from Rattle.btree.types use scan-Scan as Scan
+from Rattle.database.specs use IsGood, all_in, led_to
+from Rattle.keys.specs use rowid_of
+from RattleGenerated.Prelude use List, None, Some, refl, ℕ, ℤ, ◌≡◌
+
+pub leads : (table : Rows) (any rowid : ℤ) (entry bytes : List ℕ) (rest : Rows) → rowid_of entry ≡ Some rowid
+    → record_at rowid table ≡ Some bytes → led_to table (row any entry rest) ≡ row rowid bytes (led_to table rest)
+leads table any rowid entry bytes rest is found = rw (is, found) refl
+
+pub no_rowid : (table : Rows) (any : ℤ) (entry : List ℕ) (rest : Rows) → rowid_of entry ≡ None
+    → led_to table (row any entry rest) ≡ damaged
+no_rowid table any entry rest none = rw none refl
+
+pub no_row : (table : Rows) (any rowid : ℤ) (entry : List ℕ) (rest : Rows) → rowid_of entry ≡ Some rowid
+    → record_at rowid table ≡ None → led_to table (row any entry rest) ≡ damaged
+no_row table any rowid entry rest is lost = rw (is, lost) refl
+
+pub all_same : (content : List ℕ) (old new : Scan) → IsSame old new → all_in content new ≡ all_in content old
+all_same content old new same = rw (same.0, same.1, same.2) refl
+
+pub good_same : (content : List ℕ) (old new : Scan) → IsSame old new → IsGood content old → IsGood content new
+good_same content old new same good = rw (same.0, same.2) good

@@ -1,6 +1,7 @@
 #!/bin/bash
 # build_sqlite.sh OUTPUT_FOLDER. Builds the real SQLite 3.55.0 that every phase is compared with:
 # its shell, its benchmark, the sqllogictest runner, and its side of tests/codec, tests/tables and tests/sql.
+# If none of our files has changed since the last time, there is nothing to do.
 #
 # The options are SQLite's own advice for a program with one thread: no mutexes and no memory
 # statistics. That makes it faster than the default build, so our speed gates are not flattered.
@@ -13,7 +14,11 @@ slt=build/downloads/sqllogictest/src
 flags=(-O2 -DSQLITE_THREADSAFE=0 -DSQLITE_DEFAULT_MEMSTATUS=0)
 libs=()
 [ "$(uname)" = Darwin ] || libs=(-lm)
+if [ -e "$out/begin" ] &&
+  [ -z "$(find tests/codec tests/tables tests/sql tools/build_sqlite.sh -name '*.[ch]' -newer "$out/begin" -o -name build_sqlite.sh -newer "$out/begin")" ]
+then exit; fi
 mkdir -p "$out"
+touch "$out/begin.new"  # Files that change while it builds are newer than this.
 ${CC:-cc} "${flags[@]}" -I$amalgamation tests/codec/sqlite.c -o "$out/codec" ${libs[@]+"${libs[@]}"} &
 d=$!
 ${CC:-cc} "${flags[@]}" -I$amalgamation tests/tables/sqlite.c -o "$out/tables" ${libs[@]+"${libs[@]}"} &
@@ -29,3 +34,4 @@ ${CC:-cc} "${flags[@]}" -DOMIT_ODBC=1 -I$amalgamation -I$slt $slt/sqllogictest.c
 c=$!
 wait $a; wait $b; wait $c; wait $d; wait $e; wait $f
 "$out/sqlite3" --version
+mv "$out/begin.new" "$out/begin"

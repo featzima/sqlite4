@@ -1,11 +1,12 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# Reads the tables of database files. sqlite.c does the same with SQLite's own code.
+# Reads the tables and indexes of database files. sqlite.c does the same with SQLite's own code.
 rattle_binary(
     name = "tables",
     o3 = True,
     whole_program = True,
     deps = [
+        "//crates/capi",
         "//crates/database",
         "//crates/vfs",
         "@rattle//library/std",

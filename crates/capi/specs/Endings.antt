@@ -1,0 +1,38 @@
+-- How the reading of rows ends
+
+from Rattle.batch.types use Damaged, End, Ending, Failed, Full
+from Rattle.btree.specs use Rows
+from Rattle.rowcodec.types use Value
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ⊤, ◌≡◌
+
+-- Names of their own, since a scan's steps have variants with the same names.
+abbrev pub full : Ending
+full = Full
+
+abbrev pub ended : Ending
+ended = End
+
+abbrev pub damaged : Ending
+damaged = Damaged
+
+abbrev pub failed : Ending
+failed = Failed
+
+-- The numbers of SQLITE_ROW, SQLITE_DONE, SQLITE_CORRUPT and SQLITE_IOERR
+abbrev pub status : Ending → ℕ
+status Full = 100
+status End = 101
+status Damaged = 11
+status Failed = 10
+
+-- What a search says: the rows that a full scan finds are now those that are left. If a page can't be read, it says nothing.
+abbrev pub HasAll : Ending → (left found : Rows) → Type 0
+HasAll Full left found = left ≡ found
+HasAll End _ _ = ⊥
+HasAll Damaged _ _ = ⊥
+HasAll Failed _ _ = ⊤
+
+-- The answer to a search. 21 says that the key isn't one for this index.
+abbrev pub answer_for : Option (List Value) → Ending → ℕ
+answer_for None _ = 21
+answer_for (Some _) ending = status ending

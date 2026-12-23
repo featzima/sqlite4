@@ -11,13 +11,19 @@ ghost { from Rattle.rowcodec.types use Value };
 pub trait Values<'a> {
     /// Whether it has just these values.
     ghost has: { Self → List Value → Type 0 };
+    /// The part of it that no value changes.
+    ghost Fixed: { Type 0 };
+    ghost fixed: { Self → Fixed };
 
     fn add(&mut self, value: Value<'a>)
-        ensures { (row : List Value) → has self.old row → has self.new (row ++ [ value ]) };
+        ensures row { (row : List Value) → has self.old row → has self.new (row ++ [ value ]) }
+        ensures fixed { fixed self.new ≡ fixed self.old };
 }
 
 impl<'a> Values<'a> for Vec<Value<'a>> {
     ghost has = { λ it row. it ≡ row };
+    ghost Fixed = { ⊤ };
+    ghost fixed = { λ _. tt };
 
     #[inline]
     fn add(&mut self, value: Value<'a>) {
@@ -38,7 +44,8 @@ pub fn read<'a>(record: &'a [u8], wanted: usize, row: &mut Vec<Value<'a>>) -> bo
 
 /// The same for anything that takes values, and says how many it gave. If a column is damaged, it gave those before it.
 pub fn read_to<'a, V: Values<'a>>(record: &'a [u8], wanted: usize, row: &mut V) -> Option<usize>
-    ensures {
+    ensures fixed { V-Values.fixed row.new ≡ V-Values.fixed row.old }
+    ensures columns {
         (old : List Value) → V-Values.has row.old old →
           (added : List Value) × V-Values.has row.new (old ++ added)
           × specs.IsAll added (specs.decode wanted record.now) result
@@ -58,7 +65,8 @@ pub fn read_to<'a, V: Values<'a>>(record: &'a [u8], wanted: usize, row: &mut V) 
 }
 
 fn read_columns<'a, V: Values<'a>>(header: &'a [u8], contents: &'a [u8], wanted: usize, row: &mut V) -> Option<usize>
-    ensures {
+    ensures fixed { V-Values.fixed row.new ≡ V-Values.fixed row.old }
+    ensures columns {
         (old : List Value) → V-Values.has row.old old →
           (added : List Value) × V-Values.has row.new (old ++ added)
           × specs.IsAll added (specs.columns wanted header.now contents.now) result

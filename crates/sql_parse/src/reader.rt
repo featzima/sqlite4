@@ -1,0 +1,164 @@
+//! Goes through a statement token by token, without its spaces and comments.
+
+use crate::token::{Kind, token};
+
+ghost { from Rattle.sql_parse.types use End };
+
+#[inline]
+pub fn lower(byte: u8) -> u8 {
+    if matches!(byte, b'A'..=b'Z') { byte + 32 } else { byte }
+}
+
+/// Whether two names are the same. As in SQLite, only the letters from A to Z may be small in one and capital in the other.
+pub fn is_same(one: &[u8], other: &[u8]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < one.len() {
+        if lower(one[place]) != lower(other[place]) {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+pub fn is_one_of(word: &[u8], words: &[&[u8]]) -> bool {
+    for &other in words {
+        if is_same(word, other) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A token that is neither a space nor a comment.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub kind: Kind,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The next one from a place on.
+fn part(sql: &[u8], place: usize) -> Part
+    requires { place ≤ length sql.now }
+    ensures within { (place ≤ result.start) × (result.start ≤ result.end) × (result.end ≤ length sql.now) }
+    ensures moves { result.kind ≢ End → result.start < result.end }
+{
+    let mut start = place;
+    loop {
+        let (kind, end) = token(sql, start);
+        if !matches!(kind, Kind::Space | Kind::Comment) {
+            return Part { kind, start, end };
+        }
+        start = end;
+    }
+}
+
+/// Goes through a statement.
+#[derive(Clone, Copy)]
+pub struct Reader<'a> {
+    pub sql: &'a [u8],
+    /// The token at hand
+    pub part: Part,
+    ghost within: { (part.start ≤ part.end) × (part.end ≤ length sql.now) },
+    ghost moves: { part.kind ≢ End → part.start < part.end },
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(sql: &'a [u8]) -> Reader<'a> {
+        Reader { sql, part: part(sql, 0) }
+    }
+
+    pub fn advance(&mut self)
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.end ≤ self.new.part.start }
+    {
+        self.part = part(self.sql, self.part.end);
+    }
+
+    pub fn text(&self) -> &'a [u8] {
+        &self.sql[self.part.start..self.part.end]
+    }
+
+    /// Whether the token is this word.
+    pub fn is(&self, word: &[u8]) -> bool
+        ensures { result ≡ true → self.now.part.kind ≢ End }
+    {
+        matches!(self.part.kind, Kind::Word) && is_same(self.text(), word)
+    }
+
+    pub fn is_any(&self, words: &[&[u8]]) -> bool {
+        matches!(self.part.kind, Kind::Word) && is_one_of(self.text(), words)
+    }
+
+    /// Goes on if the token is this word, and says whether it was.
+    pub fn take(&mut self, word: &[u8]) -> bool
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { result ≡ true → self.old.part.start < self.new.part.start }
+        ensures stays { result ≡ false → self.new ≡ self.old }
+    {
+        if !self.is(word) {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    /// Goes behind the token, or behind the whole group if it opens one, and says where that ends.
+    pub fn skip(&mut self) -> usize
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.kind ≢ End → self.old.part.start < self.new.part.start }
+        ensures within { (self.old.part.start ≤ result) × (result ≤ length self.old.sql.now) × (self.old.part.start ≤ self.new.part.start) }
+    {
+        let mut depth = 0u64;
+        loop {
+            match self.part.kind {
+                Kind::End => return self.part.end,
+                Kind::Open => depth = depth.wrapping_add(1),
+                Kind::Close => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let end = self.part.end;
+            self.advance();
+            if depth == 0 {
+                return end;
+            }
+        }
+    }
+}
+
+pub fn is_quote(byte: u8) -> bool {
+    matches!(byte, b'"' | b'\'' | b'`' | b'[')
+}
+
+/// What stands between the quotes at the start, or everything if there are none. Two closing quotes in a row are one that
+/// belongs to it.
+pub fn unquoted(text: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    if text.is_empty() || !is_quote(text[0]) {
+        found.extend_from_slice(text);
+        return found;
+    }
+    let quote = if text[0] == b'[' { b']' } else { text[0] };
+    let mut place = 1;
+    while place < text.len() {
+        if text[place] == quote {
+            place += 1;
+            if place >= text.len() || text[place] != quote {
+                break;
+            }
+        }
+        found.push(text[place]);
+        place += 1;
+    }
+    found
+}
+
+pub fn copy(text: &[u8]) -> Vec<u8> {
+    let mut found = Vec::new();
+    found.extend_from_slice(text);
+    found
+}

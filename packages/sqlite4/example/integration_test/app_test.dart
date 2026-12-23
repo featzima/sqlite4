@@ -19,14 +19,18 @@ void main() {
     }
     expect(find.text('Mount Everest'), findsOneWidget);
     expect(find.text('8611 m'), findsOneWidget);
-    expect(find.text('First climbed in 1954'), findsWidgets);
+    expect(find.text('First climbed in 1954'), findsNothing);
+    await tester.tap(find.text('K2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Achille Compagnoni, Lino Lacedelli'), findsOneWidget);
+    expect(find.text('First climbed in 1954'), findsOneWidget);
   });
 
   test('every kind of value', () async {
     final database = Database.open(await copyOfAsset('values.db'));
     addTearDown(database.close);
     expect(database.userVersion, -7);
-    expect(database.tables.map((table) => table.name), ['kinds', 'many']);
+    expect(database.tables.map((table) => table.name), ['kinds', 'many', 'word']);
     final columns = database.table('kinds').columns;
     expect(columns.map((column) => column.name), ['id', 'i', 'r', 't', 'b', 'n', 'later']);
     expect(database.table('kinds').rows.map((row) => row.values.toList()), [
@@ -63,6 +67,25 @@ void main() {
       if (row.rowid != number || row['square'] != number * number) fail('$number: $row');
     }
     expect(number, 30000);
+  });
+
+  test('rows by their rowids and values', () async {
+    final database = Database.open(await copyOfAsset('values.db'));
+    addTearDown(database.close);
+    final kinds = database.table('kinds'), many = database.table('many'), word = database.table('word');
+    expect(kinds.row(-9223372036854775808)!['i'], 9223372036854775807);
+    expect(kinds.row(4294967296)!['n'], 'text');
+    expect(kinds.row(1), isNull);
+    expect(kinds.where({'t': 'Größe 数 😀'}).single.rowid, -1);
+    expect(kinds.where({'n': -0.1, 'later': 'added'}).single.rowid, -1);
+    for (var number = 1; number <= 30000; number += 7) {
+      if (many.row(number)?['square'] != number * number) fail('$number');
+      if (many.where({'square': number * number}).single.rowid != number) fail('$number');
+    }
+    expect(many.where({'square': 5}), isEmpty);
+    expect(word.rows.map((row) => row['word']), ['Haus', 'Größe', '数', 'дім']);
+    expect(word.where({'language': 'uk', 'word': 'дім'}).single['meaning'], 'house');
+    expect(word.where({'meaning': 'HOUSE'}).map((row) => row['language']), ['de', 'uk']);
   });
 
   test('files that cannot be read', () async {

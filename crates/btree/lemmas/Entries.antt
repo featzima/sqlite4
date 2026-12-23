@@ -1,0 +1,276 @@
+-- What stands before and behind the place of a key on a page of an index.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use
+    AreNotLower, AreSorted, IsAboveKey, IsAtKey, IsKeyPlace, IsWhole, Rows, Stands, before, entry_at, from_place, is_lower,
+    page_rows, pending, record_of, row, tree, whole, whole_tree
+from Rattle.btree.specs.Lemmas.Moves use no_item, no_record, one_child, one_row, other_kind, page_end, unsound
+from Rattle.btree.specs.Lemmas.Order use reached, whole-before
+from Rattle.btree.specs.Lemmas.Pending use before-whole, pending-last
+from Rattle.btree.specs.Lemmas.Parts use left_at, parted, skips, some_items, under
+from Rattle.btree.specs.Lemmas.Sorted use
+    first_of, lower_before, not_lower_behind, sorted_behind, sorted_from, sorted_whole
+from Rattle.btree.types use Damaged, Place, Step
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_lt
+from Rattle.page.specs use cell, child, entry, item, items, node, pointer
+from Rattle.page.types use Cell, Child, Entry, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, refl, take, true, ℤ,
+    ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Which item an entry is
+abbrev pub at_item : (is_leaf : Bool) → (index : ℕ) → ℕ
+at_item is_leaf index = cond is_leaf index (2 * index + 1)
+
+is_entry : (layout : Layout) (bytes : List ℕ) (it : Node) → it.is_index ≡ true → (index : ℕ)
+    → (found : Option Cell) × (item layout it bytes (at_item it.is_leaf index) ≡ entry found)
+is_entry layout bytes it kind index = by_kind it.is_leaf refl
+  where
+    by_kind : (leaf : Bool) → it.is_leaf ≡ leaf
+        → (found : Option Cell) × (item layout it bytes (at_item leaf index) ≡ entry found)
+    by_kind true leaf = (cell layout it.is_index bytes (pointer layout it bytes index), rw leaf refl)
+    by_kind false inner =
+        let odd : eqb ((2 * index + 1) % 2) 0 ≡ false = grind only in
+        (cell layout true bytes (pointer layout it bytes ((2 * index + 1) / 2) + 4), rw (inner, kind, odd) refl)
+
+pub is_child_of_index : (layout : Layout) (bytes : List ℕ) (it : Node) → it.is_index ≡ true → it.is_leaf ≡ false → (index : ℕ)
+    → item layout it bytes (2 * index) ≡ Child (child layout it bytes index)
+is_child_of_index layout bytes it kind inner index =
+    let even : eqb (2 * index % 2) 0 ≡ true = grind only in
+    let half : 2 * index / 2 ≡ index = omega in
+    rw (inner, kind, even, half) refl
+
+mod _ (order : List ℕ → Option Ordering) (layout : Layout) (disk : ℕ → List ℕ) (init : List Place) (number : ℕ) (it : Node)
+    (is_node : node layout number (disk number) ≡ Some it) (kind : it.is_index ≡ true) where
+  abbrev here : (next : ℕ) → Rows
+  here = left_at layout disk true init number
+
+  abbrev some : (left index : ℕ) → Rows
+  some = some_items layout disk true init number it
+
+  abbrev place_at : (next : ℕ) → Place
+  place_at next = record { number = number; next = next }
+
+  all_items : items it ≡ at_item it.is_leaf it.count
+  all_items = by_kind it.is_leaf refl
+    where
+      by_kind : (leaf : Bool) → it.is_leaf ≡ leaf → items it ≡ at_item leaf it.count
+      by_kind true leaf = rw leaf refl
+      by_kind false inner = rw (inner, kind) refl
+
+  in_order : (leaf : Bool) (a b : ℕ) → a < b → at_item leaf a < at_item leaf b
+  in_order true a b less = less
+  in_order false a b less = omega only less
+
+  mod _ (sorted : AreSorted order Less (here 0)) where
+    sorted_at : (index : ℕ) → index ≤ items it → AreSorted order Less (here index)
+    sorted_at index fits =
+        let split = subst (AreSorted order Less) (parted layout disk true init number it is_node index fits) sorted in
+        let behind = sorted_behind order Less (some index 0) (here index) split in
+        sorted_from order Less behind.0 (here index) omega behind.2
+
+    -- An entry of the page is one of the rows.
+    is_row : (index : ℕ) → index < it.count
+        → (rowid : ℤ) × (bytes : List ℕ) × (entry_at layout disk it (disk number) index ≡ Some bytes)
+          × (here (at_item it.is_leaf index) ≡ row rowid bytes (here (at_item it.is_leaf index + 1)))
+    is_row index small =
+        let found = is_entry layout (disk number) it kind index in
+        by_cell found.0 found.1
+      where
+        more : at_item it.is_leaf index < items it
+        more = rw all_items (in_order it.is_leaf index it.count small)
+        ends : IsWhole (here (at_item it.is_leaf index))
+        ends = sorted_whole order Less (here (at_item it.is_leaf index)) (sorted_at (at_item it.is_leaf index) (omega only more))
+        by_cell : (found : Option Cell) → item layout it (disk number) (at_item it.is_leaf index) ≡ entry found
+            → (rowid : ℤ) × (bytes : List ℕ) × (entry_at layout disk it (disk number) index ≡ Some bytes)
+              × (here (at_item it.is_leaf index) ≡ row rowid bytes (here (at_item it.is_leaf index + 1)))
+        by_cell None is =
+            absurd (subst IsWhole (no_item layout disk true init (place_at (at_item it.is_leaf index)) it is_node more is) ends)
+        by_cell (Some at) is = by_record (record_of layout disk (disk number) at) refl
+          where
+            by_record : (read : Option (List ℕ)) → record_of layout disk (disk number) at ≡ read
+                → (rowid : ℤ) × (bytes : List ℕ) × (entry_at layout disk it (disk number) index ≡ Some bytes)
+                  × (here (at_item it.is_leaf index) ≡ row rowid bytes (here (at_item it.is_leaf index + 1)))
+            by_record None none =
+                absurd (subst IsWhole
+                    (no_record layout disk true init (place_at (at_item it.is_leaf index)) it is_node at more is none) ends)
+            by_record (Some bytes) read =
+                (at.rowid, bytes, rw is read,
+                  one_row layout disk true init (place_at (at_item it.is_leaf index)) it is_node at bytes more is read)
+
+    -- If the entries are sorted, none is damaged.
+    pub never_damaged : (index : ℕ) → index < it.count
+        → Stands order (entry_at layout disk it (disk number) index) (Err Damaged) → ⊥
+    never_damaged index small stands =
+        let at = is_row index small in
+        let more : at_item it.is_leaf index ≤ items it =
+            let less = in_order it.is_leaf index it.count small in rw all_items (omega only less) in
+        let first = first_of order Less at.0 at.1 (here (at_item it.is_leaf index + 1))
+            (subst (AreSorted order Less) at.3 (sorted_at (at_item it.is_leaf index) more)) in
+        cc only (stands at.1 at.2, first.1)
+
+    mod _ (rows : Rows) (same : from_place (is_lower order) rows ≡ from_place (is_lower order) (here 0))
+        (behind : AreNotLower order (pending 20 layout disk true init whole)) where
+      -- Nothing up to a lower entry matters.
+      passes : (index : ℕ) → index < it.count → Stands order (entry_at layout disk it (disk number) index) (Ok true)
+          → from_place (is_lower order) rows ≡ from_place (is_lower order) (here (at_item it.is_leaf index + 1))
+      passes index small stands =
+          let at_it : ℕ = at_item it.is_leaf index in
+          let at = is_row index small in
+          let low : is_lt (order at.1) ≡ true = (stands at.1 at.2).1 in
+          let more : at_it ≤ items it =
+              let less = in_order it.is_leaf index it.count small in rw all_items (omega only less) in
+          let split : here 0 ≡ before (some at_it 0) (row at.0 at.1 (here (at_it + 1))) =
+              parted layout disk true init number it is_node at_it more ∙ ap (before (some at_it 0)) at.3 in
+          let less = lower_before order Less (some at_it 0) at.0 at.1 (here (at_it + 1))
+              (subst (AreSorted order Less) split sorted) low in
+          let skipped = skips layout disk true init number it is_node (is_lower order) rows same
+              (sorted_whole order Less (here 0) sorted) at_it more less in
+          skipped.0 ∙ ap (from_place (is_lower order)) at.3 ∙ rw low refl
+
+      -- Nothing from an entry on that isn't lower is lower.
+      rest_high : (index : ℕ) → index ≤ it.count
+          → (index < it.count → Stands order (entry_at layout disk it (disk number) index) (Ok false))
+          → AreNotLower order (here (at_item it.is_leaf index))
+      rest_high index fits stands =
+          let at_it : ℕ = at_item it.is_leaf index in
+          let cases : (index < it.count) ⊎ (index ≡ it.count) = grind only fits in
+          elim cases [
+            | inl small ↦
+              let at = is_row index small in
+              let more : at_it ≤ items it =
+                  let less = in_order it.is_leaf index it.count small in rw all_items (omega only less) in
+              rw at.3
+                (not_lower_behind order Less at.0 at.1 (here (at_it + 1))
+                  (subst (AreSorted order Less) at.3 (sorted_at at_it more)) (stands small at.1 at.2).1)
+            | inr all ↦
+              let done : items it ≤ at_it = rw (all_items, all) omega in
+              rw (page_end layout disk true init (place_at at_it) it is_node done) behind
+          ]
+
+      front : (leaf : Bool) → it.is_leaf ≡ leaf → (index : ℕ) → index ≤ it.count
+          → ((before : ℕ) → before + 1 ≡ index → Stands order (entry_at layout disk it (disk number) before) (Ok true))
+          → from_place (is_lower order) rows ≡ from_place (is_lower order) (here (cond leaf index (2 * index)))
+      front true leaf zero fits low = same
+      front false inner zero fits low = same
+      front true leaf (suc before_it) fits low =
+          let next : before_it + 1 ≡ suc before_it = omega in
+          let past = passes before_it fits (low before_it next) in
+          rw (leaf, next) at past
+      front false inner (suc before_it) fits low =
+          let next : before_it + 1 ≡ suc before_it = omega in
+          let on : 2 * before_it + 1 + 1 ≡ 2 * suc before_it = omega in
+          let past = passes before_it fits (low before_it next) in
+          rw (inner, on) at past
+
+      pub leaf_place : it.is_leaf ≡ true → (index : ℕ) → index ≤ it.count
+          → IsKeyPlace order layout disk it (disk number) (Ok index) → from_place (is_lower order) rows ≡ here index
+      leaf_place leaf index fits place =
+          let behind_it = rest_high index fits place.1 in
+          let high : AreNotLower order (here index) = rw leaf at behind_it in
+          front true leaf index fits place.0 ∙ reached (is_lower order) (here index) high
+
+      pub inner_place : it.is_leaf ≡ false → (index : ℕ) → index ≤ it.count
+          → IsKeyPlace order layout disk it (disk number) (Ok index)
+          → (from_place (is_lower order) rows
+              ≡ from_place (is_lower order)
+                  (before (under layout disk true init (child layout it (disk number) index)) (here (2 * index + 1))))
+            × AreSorted order Less
+                (before (under layout disk true init (child layout it (disk number) index)) (here (2 * index + 1)))
+            × AreNotLower order (here (2 * index + 1))
+      inner_place inner index fits place =
+          let small : 2 * index < items it = rw (all_items, inner) (omega only fits) in
+          let down : here (2 * index)
+                  ≡ before (under layout disk true init (child layout it (disk number) index)) (here (2 * index + 1)) =
+              one_child layout disk true init (place_at (2 * index)) it is_node (child layout it (disk number) index) small
+                  (is_child_of_index layout (disk number) it kind inner index) in
+          let behind_it = rest_high index fits place.1 in
+          (front false inner index fits place.0 ∙ ap (from_place (is_lower order)) down,
+            subst (AreSorted order Less) down (sorted_at (2 * index) (omega only small)), rw inner at behind_it)
+
+-- ---- From page to page
+
+-- A page in the tree of an index is one of an index.
+is_of_index : (levels : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (is_root : Bool) (number : ℕ) (it : Node)
+    → IsWhole (tree levels layout disk true is_root number) → node layout number (disk number) ≡ Some it
+    → it.is_index ≡ true
+is_of_index levels layout disk is_root number it ends is = by_kind it.is_index refl
+  where
+    by_kind : (kind : Bool) → it.is_index ≡ kind → kind ≡ true
+    by_kind true _ = refl
+    by_kind false same =
+        absurd (subst IsWhole
+            (unsound layout disk true levels is_root number (rw is (other_kind true is_root number it (rw same refl)))) ends)
+
+pub arrives_for : (order : List ℕ → Option Ordering) (layout : Layout) (disk : ℕ → List ℕ) (rows : Rows) (places : List Place)
+    (is_root : Bool) (number : ℕ)
+    → tree (20 - length places) layout disk true is_root number
+      ≡ page_rows (tree (20 - length places - 1) layout disk true false) layout disk number 0
+    → IsAboveKey order layout disk rows places is_root number
+    → IsAtKey order layout disk rows (places ++ [ record { number = number; next = 0 } ])
+arrives_for order layout disk rows places is_root number enters (same, sorted, behind) =
+    let start : Place = record { number = number; next = 0 } in
+    let first : Rows = tree (20 - length places) layout disk true is_root number in
+    let after : Rows = pending 20 layout disk true places whole in
+    let all : pending 20 layout disk true (places ++ [ start ]) whole ≡ before first after =
+        pending-last 20 layout disk true places start whole ∙ ap (λ r. before r after) (sym enters) in
+    (places, number, refl, same ∙ ap (from_place (is_lower order)) (sym all), subst (AreSorted order Less) (sym all) sorted,
+      behind,
+      λ it is. is_of_index (20 - length places) layout disk is_root number it
+        (whole-before first after (sorted_whole order Less (before first after) sorted)).0 is)
+
+pub from_root : (order : List ℕ → Option Ordering) (layout : Layout) (disk : ℕ → List ℕ) (root : ℕ)
+    → (eqb layout.count 0 && eqb root 1) ≡ false
+    → AreSorted order Less (whole_tree layout disk true root)
+    → IsAboveKey order layout disk (whole_tree layout disk true root) [] true root
+from_root order layout disk root not_empty sorted =
+    let all : whole_tree layout disk true root ≡ tree 20 layout disk true true root = rw not_empty refl in
+    let with_end : whole_tree layout disk true root ≡ before (tree 20 layout disk true true root) whole =
+        all ∙ sym (before-whole (tree 20 layout disk true true root)) in
+    (ap (from_place (is_lower order)) with_end, subst (AreSorted order Less) with_end sorted, tt)
+
+-- ---- One entry
+
+-- What a comparison says about an entry
+abbrev pub said_of : Option Ordering → Result Bool Step
+said_of None = Err Damaged
+said_of (Some Less) = Ok true
+said_of (Some Equal) = Ok false
+said_of (Some Greater) = Ok false
+
+pub stands_so : (order : List ℕ → Option Ordering) (entry : Option (List ℕ)) (read : List ℕ) (found : Option Ordering)
+    → ((bytes : List ℕ) → entry ≡ Some bytes → bytes ≡ read) → found ≡ order read → Stands order entry (said_of found)
+stands_so order entry read None same is = λ bytes there. ap order (same bytes there) ∙ sym is
+stands_so order entry read (Some Less) same is =
+    λ bytes there.
+      let known : order bytes ≡ Some Less = ap order (same bytes there) ∙ sym is in
+      (λ none. cc only (known, none), ap is_lt known)
+stands_so order entry read (Some Equal) same is =
+    λ bytes there.
+      let known : order bytes ≡ Some Equal = ap order (same bytes there) ∙ sym is in
+      (λ none. cc only (known, none), ap is_lt known)
+stands_so order entry read (Some Greater) same is =
+    λ bytes there.
+      let known : order bytes ≡ Some Greater = ap order (same bytes there) ∙ sym is in
+      (λ none. cc only (known, none), ap is_lt known)
+
+-- A record that is wholly on its page
+pub on_its_page : (layout : Layout) (disk : ℕ → List ℕ) (bytes entry : List ℕ) (at : Cell) → at.local ≡ at.size
+    → record_of layout disk bytes at ≡ Some entry → entry ≡ take at.size (drop at.start bytes)
+on_its_page layout disk bytes entry at all is =
+    let none : at.size - at.local ≡ 0 = omega only all in
+    by_size (ltb (layout.page_size * layout.count) at.size) refl
+  where
+    here_it : List ℕ
+    here_it = take at.local (drop at.start bytes)
+    by_size : (test : Bool) → ltb (layout.page_size * layout.count) at.size ≡ test → entry ≡ take at.size (drop at.start bytes)
+    by_size true long =
+        let never : None ≡ Some entry = rw long at is in
+        absurd (cc only never)
+    by_size false short =
+        let none : at.size - at.local ≡ 0 = omega only all in
+        let known : Some (here_it ++ []) ≡ Some entry = rw (short, none) at is in
+        let same : here_it ++ [] ≡ entry = cc only known in
+        sym same ∙ append-nil here_it ∙ ap (λ n. take n (drop at.start bytes)) all

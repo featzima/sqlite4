@@ -40,8 +40,10 @@ reading-read_columns-index-header-requires generics known =
 
 pub reading-read_columns-loop-left-preserved {𝓁} : reading-read_columns-loop-left-preserved-goal {𝓁}
 reading-read_columns-loop-left-preserved generics known =
-    (omega only (known.loop-left.invariant.0, known.left.is, known.if-left-gt0.is), λ old has.
-    let (added, has_so_far, count, so_far) = known.loop-left.invariant.1 old has in
+    (omega only (known.loop-left.invariant.0, known.left.is, known.if-left-gt0.is),
+    known.add.ensures.fixed ∙ known.loop-left.invariant.1,
+    λ old has.
+    let (added, has_so_far, count, so_far) = known.loop-left.invariant.2 old has in
     let header = known.loop-left.header.now in
     let contents = known.loop-left.contents.now in
     let kind = known.in-Some.field-0.0 in
@@ -62,7 +64,7 @@ reading-read_columns-loop-left-preserved generics known =
     let has_next : generics.V-Values.has known.borrow-add.new (old ++ (added ++ [ last ])) =
         subst (generics.V-Values.has known.borrow-add.new)
             (ap (λ it. (old ++ added) ++ [ it ]) next ∙ append_assoc old added [ last ])
-            (known.add.ensures.value (old ++ added) has_so_far) in
+            (known.add.ensures.row (old ++ added) has_so_far) in
     let one_more : length (added ++ [ last ]) + left ≡ known.args.wanted =
         omega only (length-append added [ last ], count, one_less) in
     (added ++ [ last ], has_next, one_more,

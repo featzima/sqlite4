@@ -255,3 +255,77 @@ The goal is now a package on pub.dev, instead of plain libraries at the end. So 
 | Dart package, without tests and example | 480 |
 
 The six new storage crates alone have 2.6 lines of proof for each line of code, after 3.2 in Phase 1. The SQL reader is 775 lines of the code and needs few proofs, since it claims only safety.
+
+## Phase 4: finding rows
+
+Measured on 23 December 2026 on the same Mac. The code now finds a row by its rowid, and rows by the values of an index, without reading the rest of the table. It also reads `CREATE INDEX` statements, and knows which indexes SQLite makes by itself. In the Dart package, that is `table.row(42)` and `table.where({'name': 'Ada'})`, which chooses the index on its own.
+
+| Check | Result |
+|---|---|
+| Proofs | All crates and test programs are proven. No axioms, and nothing is marked unproved. |
+| Planted bugs | 180 of 180 refused, 57 of them new. 12 harmless edits still prove. |
+| Same rows as SQLite | 3,646,000 random lookups in 2,723 database files, no wrong answer. 1,060,000 of them are in files without damage. In the others, ours reports the damage in 2% of the lookups, where SQLite still answers. |
+| The same on phones | The same lookups through the C library, no wrong answer: in the iOS simulator, in the Android emulator, and in the Linux container with the libraries for Android's three other processors |
+| Whole tables again | 21,604 files, read as tables and as indexes from the first entry to the last: no difference in 1,899,862 lines of output |
+| Same reading of SQL | The same columns and the same indexes for over 57,000 texts with `CREATE TABLE` and `CREATE INDEX`, on each platform |
+| Speed | 0.80 to 0.94 of SQLite's time on the Mac, and 0.83 to 0.93 on Android. Gate 2: met |
+| Dart package | 105 tests against SQLite's own shell, which notice all of 39 planted mistakes. 5 tests in the example app, on the iOS simulator and the Android emulator |
+
+### What is proven
+
+- **A search finds a row exactly when a pass through the whole table would.** For a rowid, that is the row with this number. For an index, those are all rows whose values equal the wanted ones, each of them once and none else.
+- **This covers** indexes on one or several columns, ascending or descending, with each of SQLite's three collations, and tables `WITHOUT ROWID`. It leaves out partial indexes, which don't have an entry for each row.
+- **It always ends and never crashes,** also in files where nothing is in order.
+
+The theorem is `found_rows` in [Meaning.antt](crates/database/lemmas/Meaning.antt). It takes for granted that the file is in order: the index is sorted and has one entry for each row. A search looks at a few pages only, so it can't check that, and neither does SQLite. [docs/TRUST.md](docs/TRUST.md#what-a-search-takes-for-granted) has the details.
+
+### Speed
+
+Processor time against SQLite's prepared statements, both built by clang for arm64. Each run does a million random lookups by rowid, or 300,000 by an index, and reads all values of the rows that it finds. The small file has 1.3 MB and fits into the cache, the large one has 68 MB and doesn't.
+
+| Ours / SQLite | Mac, small | Mac, large | Android, small | Android, large |
+|---|---|---|---|---|
+| A rowid | 0.59 | 0.83 | 0.60 | 0.80 |
+| A rowid that isn't there | 0.55 | 0.82 | 0.56 | 0.80 |
+| An integer with an index | 0.85 | 0.94 | 0.92 | 0.95 |
+| A text with an index | 0.92 | 0.98 | 0.98 | 0.99 |
+| A value that 80 rows have | 0.84 | 0.93 | 0.85 | 0.92 |
+| Two values, the second descending | 0.90 | 1.00 | 0.97 | 0.99 |
+| A text, in a table `WITHOUT ROWID` | 1.10 | 1.09 | 1.07 | 1.09 |
+| **Overall (geometric mean)** | **0.80** | **0.94** | **0.83** | **0.93** |
+
+Median of 9 runs. In the x86-64 container, the same lookups take 0.70 and 0.88 of SQLite's time.
+
+Reading all values of whole tables takes 0.90 of SQLite's time on the Mac and 0.86 on Android, as in Phase 3. Raw records take 1.02 and 1.06, where it was 0.97 and 0.98, since the same code now goes through indexes too.
+
+In Dart, against the package [sqlite3](https://pub.dev/packages/sqlite3) with the same SQLite 3.55.0, for 20,000 lookups in the large file on the Mac:
+
+| | sqlite4 | sqlite3 | Ours / sqlite3 |
+|---|---|---|---|
+| A rowid | 20 ms | 113 ms | 0.18 |
+| An integer with an index | 56 ms | 132 ms | 0.42 |
+| A text with an index | 62 ms | 138 ms | 0.45 |
+| A text, in a table `WITHOUT ROWID` | 40 ms | 98 ms | 0.41 |
+
+So a row takes 1 µs by its rowid, and 2 to 3 µs by an index. The package `sqlite3` uses a prepared statement for this, which can do much more than ours.
+
+### Worth knowing
+
+- **A gate alone doesn't notice a loss.** During this phase, reading small rows had become up to 23% slower. That was far from the gate of 2, so nothing complained until I timed Phase 3's tables again. Two small functions had got a second caller, and clang then stopped building them into the loops. The source now marks them, which undid the loss and made lookups 13 to 24% faster on the Mac. From now on, each phase repeats the speed tables of all earlier ones.
+- **A planted bug showed a gap in a contract.** The C function that begins a search with an index was allowed to say "no such rows" of a damaged index. The code never did, but nothing promised it. Now the contract does.
+- **In an index that is out of order, no answer is right.** What SQLite finds then depends on where it looks first, and it can even give rows without the wanted values.
+- **Proofs about order are the expensive ones.** In the crate `btree`, searching and going through indexes took 191 lines of code, and 1,668 lines of lemmas and proofs.
+
+### What changes in the plan
+
+Phase 5 gets two steps, because inserting changes the pages that all proofs so far only read. First a new row goes to a page that has room for it. Then pages split.
+
+### Effort
+
+| | Lines, all | New in this phase |
+|---|---|---|
+| Code | 2,979 | 911 |
+| Contracts in the code | 719 | 290 |
+| Specification | 996 | 465 |
+| Lemmas and proofs | 6,260 | 3,179 |
+| Dart package, without tests and example | 799 | 319 |

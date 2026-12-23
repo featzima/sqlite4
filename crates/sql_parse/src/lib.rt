@@ -1,9 +1,13 @@
-//! Reads the text of SQL. So far that is what splits it into tokens, and what a CREATE TABLE says about the columns.
+//! Reads the text of SQL. So far that is what splits it into tokens, and what a CREATE TABLE and a CREATE INDEX say.
 //!
 //! Nothing here can crash or hang, whatever the text is. That it is what SQLite reads in the same text is tested.
 
 #![targets("x86_64-linux")]
 #![total]
 
+pub mod index;
+mod reader;
 pub mod table;
 pub mod token;
+
+pub use reader::is_same;

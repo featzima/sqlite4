@@ -7,7 +7,7 @@ import 'package:sqlite4/sqlite4.dart';
 
 void main() => runApp(const ExampleApp());
 
-/// Shows the mountains that `assets/mountains.db` has.
+/// Shows the mountains that `assets/mountains.db` has, and who was the first on top.
 class const ExampleApp({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -26,11 +26,12 @@ class const MountainList({super.key}) extends StatefulWidget {
 
 class _MountainListState extends State<MountainList> {
   late final Future<List<SqlRow>> _mountains = _read();
+  Database? _database;
 
   /// Reads the table in another isolate, so that even a large one can't hold up the app.
-  static Future<List<SqlRow>> _read() async {
+  Future<List<SqlRow>> _read() async {
     final path = await copyOfAsset('mountains.db');
-    return Isolate.run(() {
+    final mountains = await Isolate.run(() {
       final database = Database.open(path);
       try {
         return database.table('mountain').rows.toList();
@@ -38,6 +39,18 @@ class _MountainListState extends State<MountainList> {
         database.close();
       }
     });
+    if (mounted) _database = Database.open(path);
+    return mountains;
+  }
+
+  /// An index finds these few rows, so there is no need for another isolate.
+  String _climbers(int mountain) =>
+      _database!.table('climber').where({'mountain': mountain}).map((row) => row['name']).join(', ');
+
+  @override
+  void dispose() {
+    _database?.close();
+    super.dispose();
   }
 
   @override
@@ -47,11 +60,19 @@ class _MountainListState extends State<MountainList> {
       AsyncSnapshot(:final error?) => Center(child: Text('$error')),
       AsyncSnapshot(:final data?) => ListView(
         children: [
-          for (final {'name': name as String, 'height': height as int, 'climbed': climbed as int?} in data)
-            ListTile(
+          for (final {'id': id as int, 'name': name as String, 'height': height as int, 'climbed': climbed as int?}
+              in data)
+            ExpansionTile(
               title: Text(name),
-              subtitle: climbed == null ? null : Text('First climbed in $climbed'),
-              trailing: Text('$height m'),
+              subtitle: Text('$height m'),
+              children: [
+                // It is built when somebody opens it.
+                if (climbed != null)
+                  Builder(
+                    builder: (context) =>
+                        ListTile(title: Text(_climbers(id)), subtitle: Text('First climbed in $climbed')),
+                  ),
+              ],
             ),
         ],
       ),

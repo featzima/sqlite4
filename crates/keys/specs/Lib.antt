@@ -1,0 +1,153 @@
+-- How SQLite sorts values, and how the entries of an index stand to a key. This is from "Sort Order" and "Collating
+-- Sequences" in https://www.sqlite.org/datatype3.html
+
+pub mod Lemmas
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, Less, Ordering, and_then, int_cmp, nat_cmp, reversed, text_cmp
+from Rattle.keys.types use Binary, Collation, NoCase, Order, RTrim
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, pos, ℤ, ◌&&◌, ◌*ℤ◌, ◌++◌, ◌∷◌
+from RattleIntegers.Integer use difference
+from native.List use get_or
+
+-- ---- Numbers
+
+-- The size of a double, in steps of 2 ^ -1074. That is the smallest double, so each of them is a whole number of steps.
+-- Infinity gets more steps than any other.
+abbrev pub steps : (bits : ℕ) → ℕ
+steps bits = cond (eqb (bits / 2 ^ 52) 0) bits ((2 ^ 52 + bits % 2 ^ 52) * 2 ^ (bits / 2 ^ 52 - 1))
+
+-- The first of the 64 bits is the sign. The two zeros are the same number.
+abbrev pub real_steps : (bits : ℕ) → ℤ
+real_steps bits = cond (ltb bits (2 ^ 63)) (pos (steps bits)) (difference 0 (steps (bits - 2 ^ 63)))
+
+-- The same order in numbers of 64 bits: the bits without the sign, and with a sign that counts.
+abbrev pub in_order : (bits : ℕ) → ℤ
+in_order bits = cond (ltb bits (2 ^ 63)) (pos bits) (difference 0 (bits - 2 ^ 63))
+
+abbrev pub integer_steps : ℤ → ℤ
+integer_steps n = n *ℤ pos (2 ^ 1074)
+
+-- ---- Texts
+
+abbrev pub lower : (letter : ℕ) → ℕ
+lower letter = cond (leb 65 letter && leb letter 90) (letter + 32) letter
+
+-- A text with small letters, up to its first zero byte.
+abbrev pub lowered : List ℕ → List ℕ
+lowered [] = []
+lowered (letter ∷ text) = cond (eqb letter 0) [] (lower letter ∷ lowered text)
+
+abbrev pub unless_space : (letter : ℕ) → List ℕ → List ℕ
+unless_space letter [] = cond (eqb letter 32) [] [ letter ]
+unless_space letter (next ∷ text) = letter ∷ next ∷ text
+
+-- A text without the spaces at its end.
+abbrev pub trimmed : List ℕ → List ℕ
+trimmed [] = []
+trimmed (letter ∷ text) = unless_space letter (trimmed text)
+
+-- Two texts stand to each other as these lists do. For NOCASE, texts that are equal up to a zero byte or their end stand
+-- as their lengths do.
+abbrev pub seen_by : Collation → List ℕ → List ℕ
+seen_by Binary text = text
+seen_by NoCase text = lowered text ++ [ 0, length text ]
+seen_by RTrim text = trimmed text
+
+-- ---- Values
+
+-- NULL comes first, then the numbers, the texts and the blobs.
+abbrev pub class : Value → ℕ
+class Null = 0
+class (Integer _) = 1
+class (Real _) = 1
+class (Text _) = 2
+class (Blob _) = 3
+
+abbrev pub number : Value → ℤ
+number Null = pos 0
+number (Integer n) = integer_steps n
+number (Real bits) = real_steps bits
+number (Text _) = pos 0
+number (Blob _) = pos 0
+
+abbrev pub bytes : Collation → Value → List ℕ
+bytes _ Null = []
+bytes _ (Integer _) = []
+bytes _ (Real _) = []
+bytes collation (Text text) = seen_by collation text.now
+bytes _ (Blob blob) = blob.now
+
+-- Of two values that aren't in the same class, the class decides. Of two others, only one of the other two parts can
+-- differ.
+abbrev pub value_cmp : Collation → Value → Value → Ordering
+value_cmp collation left right =
+    and_then (nat_cmp (class left) (class right))
+        (and_then (int_cmp (number left) (number right)) (text_cmp (bytes collation left) (bytes collation right)))
+
+-- ---- Keys
+
+-- How a column is sorted if nothing is said of it.
+abbrev pub plain : Order
+plain = record { collation = Binary; is_descending = false }
+
+abbrev pub sorted_by : Order → (value wanted : Value) → Ordering
+sorted_by order value wanted =
+    cond order.is_descending (reversed (value_cmp order.collation value wanted)) (value_cmp order.collation value wanted)
+
+-- How a value of an entry stands to the value in the same column of a key. A column that the key doesn't have can't make
+-- a difference.
+abbrev pub part : List Order → (key : List Value) → (column : ℕ) → (value : Value) → Ordering
+part orders key column value =
+    cond (ltb column (length key)) (sorted_by (get_or orders column plain) value (get_or key column Null)) Equal
+
+-- The first difference decides.
+abbrev pub stands : (part : ℕ → Value → Ordering) → (column : ℕ) → List Value → Ordering
+stands _ _ [] = Equal
+stands part column (value ∷ row) = and_then (part column value) (stands part (column + 1) row)
+
+-- An entry without a difference must have all columns of the key. Otherwise it is damaged.
+abbrev pub if_long : (is_long : Bool) → Ordering → Option Ordering
+if_long _ Less = Some Less
+if_long is_long Equal = cond is_long (Some Equal) None
+if_long _ Greater = Some Greater
+
+-- How an entry stands to a key that has only its first columns. None if the entry is damaged.
+abbrev pub order : List Order → (key : List Value) → (entry : List ℕ) → Option Ordering
+order orders key entry =
+    elim (decode (length key) entry) [
+      | None ↦ None
+      | Some row ↦ if_long (leb (length key) (length row)) (stands (part orders key) 0 row)
+    ]
+
+-- The values that a search gets as a record. None if that is damaged, or if it has more columns than there are orders.
+abbrev pub wanted : (given : List ℕ) → List Order → Option (List Value)
+wanted given orders =
+    elim (decode (length given) given) [
+      | None ↦ None
+      | Some values ↦ cond (leb (length values) (length orders)) (Some values) None
+    ]
+
+-- How an entry stands to them. Every entry equals a key without columns, which stands for a record that makes none.
+abbrev pub order_for : (given : List ℕ) → List Order → (entry : List ℕ) → Option Ordering
+order_for given orders = elim (wanted given orders) [ None ↦ order [] [] | Some values ↦ order orders values ]
+
+-- ---- The rowid of an entry
+
+abbrev pub integer : Value → Option ℤ
+integer Null = None
+integer (Integer n) = Some n
+integer (Real _) = None
+integer (Text _) = None
+integer (Blob _) = None
+
+abbrev pub last_integer : Option ℤ → List Value → Option ℤ
+last_integer so_far [] = so_far
+last_integer _ (value ∷ row) = last_integer (integer value) row
+
+-- The last column of an entry is the rowid of its row. A record has fewer columns than bytes, so this reads all.
+abbrev pub rowid_of : (entry : List ℕ) → Option ℤ
+rowid_of entry = elim (decode (length entry) entry) [ None ↦ None | Some row ↦ last_integer None row ]

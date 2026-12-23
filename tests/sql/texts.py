@@ -1,7 +1,8 @@
 """Makes texts of SQL for run.sh, beside this file. Each has a zero byte behind it.
 
   texts.py tokens OUTPUT SEED COUNT    random texts from the pieces that tokens are made of
-  texts.py tables OUTPUT SEED COUNT    random CREATE TABLE statements, some with an ALTER TABLE behind them. Not all are right.
+  texts.py tables OUTPUT SEED COUNT    random CREATE TABLE statements, some with a CREATE INDEX or an ALTER TABLE behind them.
+                                       Not all are right.
   texts.py suite FOLDER OUTPUT WHAT    the texts of SQLite's own tests. WHAT is `tokens` or `tables`.
 """
 import random
@@ -34,6 +35,7 @@ NAMES_AS_VALUES = ["TRUE", "false", "abc", '"abc"', "[a b]", "`x`", '"true"', "k
 EXPRESSIONS = ["1+2", "'a' || 'b'", "abs(-5)", "5 COLLATE nocase", "- -5", "- + -5", "-(+(+5))", "+(-(5))", "-(-5)", "+(+5)", "-(+5)", "(5)", "((-5))", "-(5)", "+(-5)",
                "+-5", "NOT 1", "random()", "true", "(FALSE)", "('x')", "cast(5 as text)", "-'5'", "-x'00'", "-true",
                "-NULL", "~5", "5 -- )\n", "/* ( */ 5", "'(' || ')'"]
+COLLATIONS = ["nocase", "BINARY", '"rtrim"', "'nocase'", "NoCase", "RTRIM", "binary", "mine", "Mine", "[other]"]
 CONFLICT = ["", "", "", " ON CONFLICT ABORT", " on conflict replace", " ON CONFLICT ROLLBACK"]
 
 
@@ -86,7 +88,7 @@ class Maker:
             lambda: "DEFAULT " + self.default(),
             lambda: "DEFAULT " + self.default(),
             lambda: "DEFAULT " + self.default(),
-            lambda: "COLLATE " + self.one(["nocase", "BINARY", '"rtrim"', "'nocase'"]),
+            lambda: "COLLATE " + self.one(COLLATIONS),
             lambda: "REFERENCES " + self.name() + self.one(["", "(a)", '("a b")']) + self.one(["", " ON DELETE SET NULL", " ON UPDATE CASCADE",
                 " ON DELETE SET DEFAULT ON UPDATE NO ACTION", " MATCH full", " ON DELETE RESTRICT"]) + self.one(["", "", " DEFERRABLE",
                 " NOT DEFERRABLE", " DEFERRABLE INITIALLY DEFERRED", " NOT DEFERRABLE INITIALLY IMMEDIATE"]),
@@ -101,9 +103,28 @@ class Maker:
         many = self.one([0, 0, 1, 1, 1, 2, 3])
         return self.spaced(self.name(), kind, *(self.constraint() for _ in range(many)))
 
+    def sorted(self, columns):
+        text = self.one([*columns, *columns, "a"])
+        if self.maybe(0.05):
+            text = self.one(['"%s"', "'%s'", "`%s`", "[%s]"]) % text.strip("\"'`[]")
+        if self.maybe(0.05):
+            text = f"({text})"
+        while self.maybe(0.3):
+            text += self.one([" COLLATE ", " collate ", "COLLATE/**/"]) + self.one(COLLATIONS)
+            if self.maybe(0.1):
+                text = self.one(["(%s)", "( ( %s))"]) % text
+        return text + self.one(["", "", "", " DESC", " ASC", " desc"])
+
     def names(self, columns):
-        return ", ".join(self.one([*columns, *columns, "a"]) + self.one(["", "", " DESC", " COLLATE nocase", " ASC"])
-                         for _ in range(self.one([1, 1, 1, 2, 3])))
+        return self.one([", ", ", ", ",", " /*,*/ , "]).join(self.sorted(columns) for _ in range(self.one([1, 1, 1, 2, 3])))
+
+    def index(self, table, columns):
+        parts = self.names(columns)
+        if self.maybe(0.1):
+            parts = self.one(["lower(%s)", "%s, 1", "%s + 1", "%s || 'x'", "a, %s IS NULL", "-%s", "null, %s", "%s, 'x'", "%s, \"x\"", "(%s) + 1"]) % parts
+        return self.spaced("CREATE", self.one(["", "", "UNIQUE"]), "INDEX", self.one(["", "", "IF NOT EXISTS"])) + self.spaced(
+            self.one(["", "", "main."]) + self.name() + "x", "ON", table) + "(" + parts + self.one([")", ")", ") ", ") -- x"]) + (
+            self.one([" WHERE a > 1", " where a is not null", " WHERE 1"]) if self.maybe(0.1) else "")
 
     def table_constraint(self, columns):
         text = self.one([
@@ -127,6 +148,8 @@ class Maker:
         between = self.one([", ", ",", " ,\n  ", ", /* , */ "])
         text += "(" + between.join(parts) + self.one(["", " ", "\n"]) + ")"
         text += self.one(["", "", "", "", " STRICT", " WITHOUT ROWID", " WITHOUT ROWID, STRICT", " strict , without rowid", " /* STRICT */", " -- STRICT"])
+        for _ in range(self.one([0, 0, 1, 1, 2])):
+            text += "\n;" + self.index(table, names)
         for _ in range(self.one([0, 0, 0, 1, 2])):
             text += "\n;" + self.one([
                 lambda: f"ALTER TABLE {table} ADD COLUMN {self.column()}",

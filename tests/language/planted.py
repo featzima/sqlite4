@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -55,6 +56,23 @@ MISTAKES = [
 ]
 
 
+def run(words, most):
+    """Returns a program's status, what it printed and its messages. One that prints more than `most` bytes is stopped there,
+    with 0 as its status. After two minutes the status is None: the right one took 17 seconds when the machine was busy."""
+    late = []
+    with (subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as program,
+          ThreadPoolExecutor(1) as pool):
+        timer = threading.Timer(120, lambda: (late.append(True), program.kill()))
+        timer.start()
+        said = pool.submit(program.stderr.read, 1 << 20)
+        text = program.stdout.read(most + 1)
+        if len(text) > most:
+            program.kill()
+        status = program.wait()
+        timer.cancel()
+        return (None if late else 0 if len(text) > most else status), text, said.result()
+
+
 def outcome(mistake, mir, texts):
     """Returns None if everything works, and otherwise how the mistake was noticed."""
     title, build, name, old, new = mistake
@@ -73,17 +91,15 @@ def outcome(mistake, mir, texts):
         for failure, command in steps:
             if subprocess.run(command, capture_output=True).returncode:
                 return failure
-        try:
-            words = [f"{folder}/it"] + (["threads"] if build == "threads" else [])
-            ran = subprocess.run(words, capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
-        except subprocess.TimeoutExpired:
-            return "it doesn't end"
-        if ran.returncode:
-            said = [line for line in ran.stderr.decode(errors="replace").splitlines() if "rror" in line or "WARNING" in line]
-            return f"it ends with {ran.returncode}" + (f": {said[0].strip()[:90]}" if said else "")
         expected = texts[build == "threads"]
-        if ran.stdout != expected:
-            lines = zip(ran.stdout.splitlines(), expected.splitlines())
+        status, text, said = run([f"{folder}/it"] + (["threads"] if build == "threads" else []), len(expected))
+        if status is None:
+            return "it doesn't end"
+        if status:
+            said = [line for line in said.decode(errors="replace").splitlines() if "rror" in line or "WARNING" in line]
+            return f"it ends with {status}" + (f": {said[0].strip()[:90]}" if said else "")
+        if text != expected:
+            lines = zip(text.splitlines(), expected.splitlines())
             return f"line {next((number for number, (a, b) in enumerate(lines, 1) if a != b), 'count')} differs"
 
 

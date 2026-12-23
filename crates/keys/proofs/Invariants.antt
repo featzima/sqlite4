@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌-◌
+from Rattle.core.specs.Traits.Cmp use text_cmp
+from Rattle.keys.crate.given use text-compare_letters-given, text-trimmed-given
+from Rattle.keys.specs use lowered, trimmed
+from RattleGenerated.Prelude use List, [], drop, length, take, ◌++◌, ◌∷◌, ◌≡◌
+
+-- What comes before the place is the same in both.
+abbrev pub text-compare_letters {𝓁} : text-compare_letters-given {𝓁, _}
+text-compare_letters = record {
+  loop-place = λ now.
+    (now.place ≤ length now.args.left.now) × (now.place ≤ length now.args.right.now)
+    × (text_cmp (lowered now.args.left.now ++ [ 0, length now.args.left.now ])
+          (lowered now.args.right.now ++ [ 0, length now.args.right.now ])
+       ≡ text_cmp (lowered (drop now.place now.args.left.now) ++ [ 0, length now.args.left.now ])
+          (lowered (drop now.place now.args.right.now) ++ [ 0, length now.args.right.now ]));
+  loop-place-measure = λ now. length now.args.left - now.place;
+}
+
+-- What comes behind the end is spaces.
+abbrev pub text-trimmed {𝓁} : text-trimmed-given {𝓁, _}
+text-trimmed = record {
+  loop-end = λ now. (now.end ≤ length now.args.text.now) × (trimmed now.args.text.now ≡ trimmed (take now.end now.args.text.now));
+  loop-end-measure = λ now. now.end;
+}

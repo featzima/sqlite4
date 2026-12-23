@@ -1,0 +1,128 @@
+//! Finds the place of a rowid in a table, without reading the rows before it.
+
+use crate::{Pages, Place, Scan, Step};
+use page::{Layout, Node};
+
+impl Scan {
+    /// Reads the record of the row with this rowid, and gives `Row`. If the table has none, this gives `End`.
+    pub fn find<P: Pages>(&mut self, pages: &mut P, rowid: i64, buffer: &mut Vec<u8>) -> Step
+        requires kind { self.old.is_index ≡ false }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { specs.IsSame self.old self.new }
+        ensures row {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.IsTable self.old.layout (P-Pages.disk world) self.old.root
+            → specs.Finds rowid (specs.whole_tree self.old.layout (P-Pages.disk world) false self.old.root) result buffer.new
+        }
+    {
+        match self.seek(pages, rowid) {
+            Step::Row(_) => self.next(pages, buffer),
+            end => end,
+        }
+    }
+
+    /// Goes to the place of a rowid, from which on `next` gives the rows. `Row` says that the first of them has this
+    /// rowid, and `End` that no row has it.
+    pub fn seek<P: Pages>(&mut self, pages: &mut P, rowid: i64) -> Step
+        requires kind { self.old.is_index ≡ false }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { specs.IsSame self.old self.new }
+        ensures rows {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.IsTable self.old.layout (P-Pages.disk world) self.old.root
+            → specs.Seeks rowid (specs.whole_tree self.old.layout (P-Pages.disk world) false self.old.root) result
+                (specs.left_in (P-Pages.disk world) self.new)
+        }
+    {
+        self.places.clear();
+        self.has_begun = true;
+        if self.layout.count == 0 && self.root == 1 {
+            return Step::End;
+        }
+        let mut number = self.root;
+        let mut is_root = true;
+        loop {
+            if let Some(end) = self.enter(pages, number, is_root) {
+                self.places.clear();
+                return end;
+            }
+            match self.narrow(pages, rowid) {
+                Ok(child) => number = child,
+                Err(end) => {
+                    if matches!(end, Step::Damaged | Step::Failed) {
+                        self.places.clear();
+                    }
+                    return end;
+                }
+            }
+            is_root = false;
+        }
+    }
+
+    /// Goes to the place of a rowid on the last page. Gives the child to go down to, or what a leaf has there.
+    fn narrow<P: Pages>(&mut self, pages: &mut P, rowid: i64) -> Result<u32, Step>
+        requires kind { self.old.is_index ≡ false }
+        requires begun { self.old.has_begun ≡ true }
+        requires some { 0 < length self.old.places }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { specs.IsSame self.old self.new }
+        ensures begun { self.new.has_begun ≡ true }
+        ensures depth { length self.new.places ≡ length self.old.places }
+        ensures rows {
+            (world : P-Pages.World) (rows : specs.Rows) → P-Pages.fits pages.new world
+            → specs.IsAt rowid self.old.layout (P-Pages.disk world) rows self.old.places
+            → specs.Narrows rowid self.old.layout (P-Pages.disk world) rows result self.new.places
+        }
+    {
+        let depth = self.places.len();
+        let place = self.places[depth - 1];
+        prove! { specs.IsLast (take (depth - 1) args.self.old.places) self.old.places place };
+        let Some(bytes) = pages.page(place.number) else {
+            return Err(Step::Failed);
+        };
+        let Some(node) = page::node(&self.layout, place.number, bytes) else {
+            return Err(Step::Damaged);
+        };
+        let Some((index, is_equal)) = search(&self.layout, &node, bytes, rowid) else {
+            return Err(Step::Damaged);
+        };
+        if node.is_leaf {
+            self.places[depth - 1] = Place { number: place.number, next: index };
+            return Err(if is_equal { Step::Row(rowid) } else { Step::End });
+        }
+        self.places[depth - 1] = Place { number: place.number, next: index + 1 };
+        Ok(page::child(&self.layout, &node, bytes, index))
+    }
+}
+
+/// The first cell whose rowid isn't below this one, and whether it is equal. None if a rowid can't be read.
+///
+/// This looks at the same cells as SQLite does, so it also gives the same answer if the page is not in order.
+#[inline]
+fn search(layout: &Layout, node: &Node, bytes: &[u8], rowid: i64) -> Option<(usize, bool)>
+    requires { length bytes.now ≡ layout.now.page_size }
+    requires node { (4 ≤ node.now.places) × (node.now.places + 2 * node.now.count ≤ layout.now.page_size) }
+    ensures fits { (index : ℕ) (is_equal : Bool) → result ≡ Some (index, is_equal) → index ≤ node.now.count }
+    ensures place { specs.Ascends layout.now node.now bytes.now → specs.IsPlace layout.now node.now bytes.now rowid result }
+{
+    let mut low = 0;
+    let mut high = node.count;
+    while low < high {
+        let middle = low + (high - low - 1) / 2;
+        let key = page::key(layout, node, bytes, middle)?;
+        if key < rowid {
+            low = middle + 1;
+        } else if key > rowid {
+            high = middle;
+        } else {
+            return Some((middle, true));
+        }
+    }
+    Some((low, false))
+}

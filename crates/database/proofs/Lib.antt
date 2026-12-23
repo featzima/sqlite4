@@ -1,8 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.btree.specs use Gives, Rows, left, row
+pub mod Cursors
+
+from Rattle.btree.specs use Gives, Rows, left_in as left_on, row
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+pub from Rattle.database.crate.proofs.Cursors use *
 from Rattle.database.crate.needs use
     impl-Database-F-next-invariant_of-self-goal, impl-Database-F-next-returns-clause-earlier-goal,
     impl-Database-F-next-returns-clause-rows-goal, impl-Database-F-number-invariant_of-self-2-goal,
@@ -50,14 +53,11 @@ impl-Database-F-next-returns-clause-rows generics known content fits =
     let size : now.layout.page_size ≡ old.layout.page_size =
         known.next.ensures.size ∙ ap (λ it. it.page_size) (sym known.layout.ensures.value)
         ∙ sym known.if-page_size-page_size.is ∙ known.page_size.ensures.value in
-    let gives : Gives (left_in content old) step bytes
-              (left new.layout (disk old.layout.page_size content) new.root new.has_begun new.places) =
-        subst (λ n. Gives (left old.layout (disk n content) old.root old.has_begun old.places) step bytes
-                      (left new.layout (disk n content) new.root new.has_begun new.places)) size
+    let gives : Gives (left_in content old) step bytes (left_on (disk old.layout.page_size content) new) =
+        subst (λ n. Gives (left_on (disk n content) old) step bytes (left_on (disk n content) new)) size
           (known.next.ensures.rows now (rw known.end-self at fits, refl)) in
-    subst (λ (it : Layout). Gives (left_in content old) step bytes
-                              (left new.layout (disk it.page_size content) new.root new.has_begun new.places))
-      (sym known.next.ensures.layout) gives
+    subst (λ (it : Layout). Gives (left_in content old) step bytes (left_on (disk it.page_size content) new))
+      (sym known.next.ensures.same.0) gives
 
 -- ---- A number of the header
 

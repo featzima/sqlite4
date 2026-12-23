@@ -4,6 +4,7 @@ rattle_library(
     name = "database",
     deps = [
         "//crates/btree",
+        "//crates/keys",
         "//crates/page",
         "//crates/pager",
         "//crates/vfs",

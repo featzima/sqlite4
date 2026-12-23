@@ -1,14 +1,19 @@
-//! Reads the rows of a table in order. What they are is in specs/Lib.antt.
+//! Reads the rows of a table, or the entries of an index, in order. What they are is in specs/Lib.antt.
 
 #![targets("x86_64-linux")]
 #![total]
 
 mod payload;
 mod scan;
+mod search;
+mod seek;
 
 use page::Layout;
+use std::cmp::Ordering;
 
 pub use scan::Scan;
+
+ghost { from Rattle.core.specs.Traits.Cmp use Ordering };
 
 /// Where the pages come from.
 pub trait Pages {
@@ -30,7 +35,16 @@ pub trait Pages {
         ensures bytes { (world : World) (bytes : _) → fits self.new world → result ≡ Some bytes → bytes.now ≡ disk world number };
 }
 
-/// A page on the way from the root to a leaf, and which of its cells or children is next.
+/// What a search in an index looks for.
+pub trait Wanted {
+    /// How an entry stands to it. None if the entry is damaged.
+    ghost order: { Self → List ℕ → Option Ordering };
+
+    fn compare(&self, entry: &[u8]) -> Option<Ordering>
+        ensures { result ≡ order self.now entry.now };
+}
+
+/// A page on the way from the root to a leaf, and which of its items is next.
 #[derive(Clone, Copy)]
 struct Place {
     number: u32,
@@ -39,7 +53,7 @@ struct Place {
 
 #[derive(Clone, Copy)]
 pub enum Step {
-    /// The rowid. The record's bytes are in the buffer.
+    /// The rowid, or 0 for an entry of an index. The record's bytes are in the buffer.
     Row(i64),
     End,
     Damaged,

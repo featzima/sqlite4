@@ -4,12 +4,14 @@
 #![total]
 
 mod cell;
+mod key;
 mod layout;
 mod node;
 
 pub use cell::cell;
+pub use key::key;
 pub use layout::{HEADER, layout};
-pub use node::{child, node, pointer};
+pub use node::{child, item, items, node, pointer};
 
 /// How a file is divided into pages.
 #[derive(Clone, Copy)]
@@ -30,19 +32,22 @@ pub enum Problem {
     Damaged,
 }
 
-/// A page of a table's B-tree. Its leaves have the rows, and each other page the numbers of its children.
+/// A page of a B-tree. The leaves of a table have its rows, and its other pages only the numbers of their children. An
+/// index has entries on all of its pages.
 #[derive(Clone, Copy)]
 pub struct Node {
     pub is_leaf: bool,
+    pub is_index: bool,
     /// How many cells it has. A page that isn't a leaf has one child more than that.
     pub count: usize,
     /// Where the cells' places on the page stand, with two bytes each.
     pub places: usize,
 }
 
-/// A row on a leaf. If its record is long, only the start of it is there.
+/// A row of a table, or an entry of an index. If its record is long, only the start of it is on this page.
 #[derive(Clone, Copy)]
 pub struct Cell {
+    /// 0 in an index, whose records end with the rowid.
     pub rowid: i64,
     /// How long the record is
     pub size: usize,
@@ -50,6 +55,16 @@ pub struct Cell {
     /// overflow page follows.
     pub start: usize,
     pub local: usize,
+}
+
+/// What a page has at one place, in the order of the tree.
+#[derive(Clone, Copy)]
+pub enum Item {
+    /// The number of a page, for all that is under it
+    Child(u32),
+    Entry(Cell),
+    /// A cell that isn't wholly on the page
+    Lost,
 }
 
 /// The number in the two bytes at `start`, the highest first.

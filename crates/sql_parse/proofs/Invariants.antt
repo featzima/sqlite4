@@ -6,9 +6,10 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌, ◌<◌, ◌≤◌
 from Rattle.sql_parse.crate.given use
     table-impl-Reader-a-column-given, table-impl-Reader-a-declared-given, table-impl-Reader-a-default-given,
-    table-impl-Reader-a-names-given, table-impl-Reader-a-skip-given, table-impl-Reader-a-table_constraints-given,
-    table-is_same-given, table-part-given, table-read-given, table-place_of-given, table-settle-given,
-    table-unquoted-given,
+    index-impl-Reader-a-parts-given, index-impl-Reader-a-sorted-given, index-add-given, index-is_alike-given,
+    index-without_repeats-given, index-has-given, table-impl-Table-sort-given, table-impl-Table-sort_by_key-given, reader-impl-Reader-a-skip-given, table-impl-Reader-a-constraints-given,
+    reader-is_same-given, reader-part-given, table-read-given, table-place_of-given, table-settle-given,
+    reader-unquoted-given,
     token-blob-given, token-bracketed-given, token-comment-given, token-digits-given, token-hex_digits-given,
     token-line-given, token-name-given, token-plain_digits-given, token-quoted-given, token-spaces-given,
     token-variable-given
@@ -84,20 +85,20 @@ token-variable = record {
   loop-sql-2-measure = λ now. length now.sql - now.end;
 }
 
-abbrev pub table-is_same {𝓁} : table-is_same-given {𝓁, _}
-table-is_same = record {
+abbrev pub reader-is_same {𝓁} : reader-is_same-given {𝓁, _}
+reader-is_same = record {
   loop-place = λ now. now.place ≤ length now.one.now;
   loop-place-measure = λ now. length now.one - now.place;
 }
 
-abbrev pub table-part {𝓁} : table-part-given {𝓁, _}
-table-part = record {
+abbrev pub reader-part {𝓁} : reader-part-given {𝓁, _}
+reader-part = record {
   loop-sql = λ now. (now.place ≤ now.start) × (now.start ≤ length now.sql.now);
   loop-sql-measure = λ now. length now.sql - now.start;
 }
 
-abbrev pub table-impl-Reader-a-skip {𝓁} : table-impl-Reader-a-skip-given {𝓁, _}
-table-impl-Reader-a-skip = record {
+abbrev pub reader-impl-Reader-a-skip {𝓁} : reader-impl-Reader-a-skip-given {𝓁, _}
+reader-impl-Reader-a-skip = record {
   loop-self = λ now.
     (now.self.old.sql ≡ now.args.self.old.sql)
     × ((now.self.old ≡ now.args.self.old) ⊎ (now.args.self.old.part.start < now.self.old.part.start));
@@ -128,22 +129,64 @@ table-impl-Reader-a-default = record {
   loop-groups-measure = λ now. now.groups;
 }
 
-abbrev pub table-impl-Reader-a-table_constraints {𝓁} : table-impl-Reader-a-table_constraints-given {𝓁, _}
-table-impl-Reader-a-table_constraints = record {
+abbrev pub table-impl-Reader-a-constraints {𝓁} : table-impl-Reader-a-constraints-given {𝓁, _}
+table-impl-Reader-a-constraints = record {
   loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
   loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
 }
 
-abbrev pub table-impl-Reader-a-names {𝓁} : table-impl-Reader-a-names-given {𝓁, _}
-table-impl-Reader-a-names = record {
+abbrev pub index-impl-Reader-a-parts {𝓁} : index-impl-Reader-a-parts-given {𝓁, _}
+index-impl-Reader-a-parts = record {
   loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
   loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub index-impl-Reader-a-sorted {𝓁} : index-impl-Reader-a-sorted-given {𝓁, _}
+index-impl-Reader-a-sorted = record {
+  loop-self = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-measure = λ now. length now.self.sql.now - now.self.part.start;
+  loop-self-2 = λ now. (now.self.old.sql ≡ now.args.self.old.sql) × (now.args.self.old.part.start ≤ now.self.old.part.start);
+  loop-self-2-measure = λ now. length now.self.sql.now - now.self.part.start;
+}
+
+abbrev pub index-add {𝓁} : index-add-given {𝓁, _}
+index-add = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.indexes - now.place;
+}
+
+abbrev pub index-is_alike {𝓁} : index-is_alike-given {𝓁, _}
+index-is_alike = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.one - now.place;
+}
+
+abbrev pub index-without_repeats {𝓁} : index-without_repeats-given {𝓁, _}
+index-without_repeats = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.parts - now.place;
+}
+
+abbrev pub index-has {𝓁} : index-has-given {𝓁, _}
+index-has = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.parts - now.place;
+}
+
+abbrev pub table-impl-Table-sort {𝓁} : table-impl-Table-sort-given {𝓁, _}
+table-impl-Table-sort = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.parts - now.place;
+}
+
+abbrev pub table-impl-Table-sort_by_key {𝓁} : table-impl-Table-sort_by_key-given {𝓁, _}
+table-impl-Table-sort_by_key = record {
+  loop-place = λ _. ⊤;
+  loop-place-measure = λ now. length now.self.indexes - now.place;
 }
 
 abbrev pub table-read {𝓁} : table-read-given {𝓁, _}
 table-read = record {
-  loop-place = λ _. ⊤;
-  loop-place-measure = λ now. length now.key - now.place;
   loop-reader = λ _. ⊤;
   loop-reader-measure = λ now. length now.reader.sql.now - now.reader.part.start;
   loop-reader-2 = λ _. ⊤;
@@ -162,8 +205,8 @@ table-place_of = record {
   loop-place-measure = λ now. length now.columns - now.place;
 }
 
-abbrev pub table-unquoted {𝓁} : table-unquoted-given {𝓁, _}
-table-unquoted = record {
+abbrev pub reader-unquoted {𝓁} : reader-unquoted-given {𝓁, _}
+reader-unquoted = record {
   loop-place = λ _. ⊤;
   loop-place-measure = λ now. length now.text - now.place;
 }

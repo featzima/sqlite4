@@ -2,3 +2,9 @@ pub mod Moves
 pub mod Payload
 pub mod Pending
 pub mod Places
+pub mod Order
+pub mod Parts
+pub mod Search
+pub mod Sorted
+pub mod Entries
+pub mod Ascending

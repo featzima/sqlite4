@@ -2,7 +2,8 @@
 **
 **   sqlite tokens FILE...       the command of src/main.rt, beside this file
 **   sqlite columns FILE STORED  runs each text of FILE in an empty database, and says what SQLite then knows of its tables.
-**                               It writes the text that the database keeps for each of them to STORED.
+**                               It writes the text that the database keeps for each of them to STORED, and behind it those
+**                               of its indexes.
 */
 #include "sqlite3.c"
 #include "columns.h"
@@ -91,6 +92,58 @@ static int written(const Expr *expr, const char **text, size_t *size, char *spac
   }
 }
 
+static int compare_bytes(void *unused, int size, const void *one, int other_size, const void *other){
+  int order = memcmp(one, other, size<other_size ? size : other_size);
+  return order ? order : size-other_size;
+}
+
+/* The numbers that sqlite4.h has for collations. */
+static int collation(const char *name){
+  static const char *const names[] = { "BINARY", "NOCASE", "RTRIM" };
+  int i;
+  for(i=0; i<3; i++) if( name==0 || sqlite3StrICmp(name, names[i])==0 ) return i;
+  return 3;
+}
+
+static void print_index(const Index *index){
+  int i;
+  begin_index(IsPrimaryKeyIndex(index) && !HasRowid(index->pTable));
+  for(i=0; i<index->nKeyCol; i++) print_sorted(index->aiColumn[i], collation(index->azColl[i]), index->aSortOrder[i]&KEYINFO_ORDER_DESC);
+  end_index();
+}
+
+/* The indexes that SQLite makes itself, by the numbers at the ends of their names. */
+static void print_own_indexes(const Table *table){
+  const Index *index;
+  int number, found = 1;
+  for(number=1; found; number++){
+    found = 0;
+    for(index=table->pIndex; index; index=index->pNext){
+      if( index->idxType==SQLITE_IDXTYPE_APPDEF || atoi(strrchr(index->zName, '_')+1)!=number ) continue;
+      print_index(index);
+      found = 1;
+    }
+  }
+}
+
+/* The indexes of a table that somebody made. One is no help if it has expressions, or only some rows. */
+static void other_indexes(sqlite3 *db, const Table *table, FILE *out){
+  sqlite3_stmt *list;
+  if( sqlite3_prepare_v2(db, "SELECT name, sql FROM main.sqlite_schema WHERE type='index' AND tbl_name=? COLLATE nocase AND sql IS NOT NULL",
+                         -1, &list, 0)!=SQLITE_OK ) fail(sqlite3_errmsg(db));
+  sqlite3_bind_text(list, 1, table->zName, -1, SQLITE_STATIC);
+  while( sqlite3_step(list)==SQLITE_ROW ){
+    const char *sql = (const char*)sqlite3_column_text(list, 1);
+    const Index *index = sqlite3FindIndex(db, (const char*)sqlite3_column_text(list, 0), "main");
+    if( index==0 ) fail("SQLite doesn't know its own index");
+    fwrite(sql, 1, strlen(sql)+1, out);
+    if( index->pPartIdxWhere || index->aColExpr ) printf("no index");
+    else print_index(index);
+    putchar('\n');
+  }
+  sqlite3_finalize(list);
+}
+
 static void columns(const char *path, const char *stored){
   size_t size;
   char *all = read_file(path, &size), *text;
@@ -100,6 +153,8 @@ static void columns(const char *path, const char *stored){
     sqlite3 *db;
     sqlite3_stmt *list;
     if( sqlite3_open(":memory:", &db)!=SQLITE_OK ) fail("no database");
+    sqlite3_create_collation(db, "mine", SQLITE_UTF8, 0, compare_bytes);
+    sqlite3_create_collation(db, "other", SQLITE_UTF8, 0, compare_bytes);
     sqlite3_exec(db, text, 0, 0, 0);
     if( sqlite3_get_autocommit(db)==0 ) sqlite3_exec(db, "COMMIT", 0, 0, 0);
     if( sqlite3_prepare_v2(db, "SELECT name, sql FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
@@ -120,10 +175,13 @@ static void columns(const char *path, const char *stored){
         int generated = (column->colFlags&COLFLAG_VIRTUAL ? 4 : 0) + (column->colFlags&COLFLAG_STORED ? 8 : 0);
         int kind = written(generated ? 0 : sqlite3ColumnExpr(table, column), &value, &value_size, space);
         print_column((const u8*)column->zCnName, strlen(column->zCnName), (const u8*)type, strlen(type), column->affinity,
-          generated + (column->notNull ? 1 : 0) + (table->iPKey==i ? 2 : 0) + (column->colFlags&COLFLAG_PRIMKEY ? 16 : 0),
+          generated + (column->notNull ? 1 : 0) + (table->iPKey==i ? 2 : 0) + (column->colFlags&COLFLAG_PRIMKEY ? 16 : 0)
+            + 32*collation(sqlite3ColumnColl(column)),
           kind, (const u8*)value, value_size);
       }
+      print_own_indexes(table);
       putchar('\n');
+      other_indexes(db, table, out);
     }
     sqlite3_finalize(list);
     sqlite3_close(db);

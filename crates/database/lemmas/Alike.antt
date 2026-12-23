@@ -1,0 +1,108 @@
+-- What cursors that go through the same trees have in common.
+
+from Rattle.btree.specs use AreSorted, IsSame, Rows, lowest
+from Rattle.btree.types use scan-Scan as Scan
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.database.specs use
+    IsAlike, IsGood, IsGoodTable, IsOf, IsSorted, Trusts, all_equal, all_in, entries_in, found_in, layout_of, led_to, rows_for,
+    rows_in, tree_in
+from Rattle.database.specs.Lemmas.Leading use all_same, good_same
+from Rattle.database.types use Entries, From, Through, cursor-Cursor as Cursor
+from Rattle.page.types use Layout
+from RattleGenerated.Prelude use Bool, List, Ok, Option, cond, eqb, false, refl, true, ℕ, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+pub same_twice : (first second third : Scan) → IsSame first second → IsSame second third → IsSame first third
+same_twice first second third p q = (q.0 ∙ p.0, q.1 ∙ p.1, q.2 ∙ p.2)
+
+pub alike_itself : (cursor : Cursor) → IsAlike cursor cursor
+alike_itself (From _) = (refl, refl, refl)
+alike_itself (Entries _) = (refl, refl, refl)
+alike_itself (Through _ _ _) = ((refl, refl, refl), (refl, refl, refl))
+
+pub alike_twice : (first second third : Cursor) → IsAlike first second → IsAlike second third → IsAlike first third
+alike_twice (From a) (From b) (From c) p q = same_twice a b c p q
+alike_twice (Entries a) (Entries b) (Entries c) p q = same_twice a b c p q
+alike_twice (Through a s _) (Through b t _) (Through c u _) p q = (same_twice a b c p.0 q.0, same_twice s t u p.1 q.1)
+alike_twice (From a) (From b) (Entries c) p q = elim q [ ]
+alike_twice (From a) (From b) (Through c u _) p q = elim q [ ]
+alike_twice (From a) (Entries b) third p q = elim p [ ]
+alike_twice (From a) (Through b t _) third p q = elim p [ ]
+alike_twice (Entries a) (From b) third p q = elim p [ ]
+alike_twice (Entries a) (Entries b) (From c) p q = elim q [ ]
+alike_twice (Entries a) (Entries b) (Through c u _) p q = elim q [ ]
+alike_twice (Entries a) (Through b t _) third p q = elim p [ ]
+alike_twice (Through a s _) (From b) third p q = elim p [ ]
+alike_twice (Through a s _) (Entries b) third p q = elim p [ ]
+alike_twice (Through a s _) (Through b t _) (From c) p q = elim q [ ]
+alike_twice (Through a s _) (Through b t _) (Entries c) p q = elim q [ ]
+
+pub trusts_alike : (content : List ℕ) (old new : Cursor) → IsAlike old new → Trusts content old → Trusts content new
+trusts_alike content (From _) (From _) same trusts = tt
+trusts_alike content (Entries _) (Entries _) same trusts = tt
+trusts_alike content (Through _ table _) (Through _ other _) same trusts = good_same content table other same.1 trusts
+trusts_alike content (From _) (Entries _) same trusts = elim same [ ]
+trusts_alike content (From _) (Through _ other _) same trusts = elim same [ ]
+trusts_alike content (Entries _) (From _) same trusts = elim same [ ]
+trusts_alike content (Entries _) (Through _ other _) same trusts = elim same [ ]
+trusts_alike content (Through _ table _) (From _) same trusts = elim same [ ]
+trusts_alike content (Through _ table _) (Entries _) same trusts = elim same [ ]
+
+pub for_alike : (content : List ℕ) (order : List ℕ → Option Ordering) (old new : Cursor) → IsAlike old new
+    → rows_for content order new ≡ rows_for content order old
+for_alike content order (From old) (From new) same = all_same content old new same
+for_alike content order (Entries old) (Entries new) same = ap (all_equal order) (all_same content old new same)
+for_alike content order (Through old table _) (Through new other _) same =
+    rw (all_same content old new same.0, all_same content table other same.1) refl
+for_alike content order (From old) (Entries new) same = elim same [ ]
+for_alike content order (From old) (Through new other _) same = elim same [ ]
+for_alike content order (Entries old) (From new) same = elim same [ ]
+for_alike content order (Entries old) (Through new other _) same = elim same [ ]
+for_alike content order (Through old table _) (From new) same = elim same [ ]
+for_alike content order (Through old table _) (Entries new) same = elim same [ ]
+
+pub sorted_alike : (content : List ℕ) (order : List ℕ → Option Ordering) (old new : Cursor) → IsAlike old new
+    → IsSorted content order old → IsSorted content order new
+sorted_alike content order (From _) (From _) same sorted = tt
+sorted_alike content order (Entries old) (Entries new) same sorted = rw (all_same content old new same) sorted
+sorted_alike content order (Through old _ _) (Through new _ _) same sorted = rw (all_same content old new same.0) sorted
+sorted_alike content order (From _) (Entries new) same sorted = elim same [ ]
+sorted_alike content order (From _) (Through new _ _) same sorted = elim same [ ]
+sorted_alike content order (Entries old) (From _) same sorted = elim same [ ]
+sorted_alike content order (Entries old) (Through new _ _) same sorted = elim same [ ]
+sorted_alike content order (Through old _ _) (From _) same sorted = elim same [ ]
+sorted_alike content order (Through old _ _) (Entries new) same sorted = elim same [ ]
+
+-- What a scan of a tree goes through, by the tree's root
+
+pub all_of : (content : List ℕ) (layout : Layout) (is_index : Bool) (root : ℕ) (scan : Scan) → layout_of content ≡ Ok layout
+    → IsOf layout is_index root scan → all_in content scan ≡ tree_in content is_index root
+all_of content layout is_index root scan known is = rw (known, is.0, is.1, is.2) refl
+
+pub good_of : (content : List ℕ) (layout : Layout) (root : ℕ) (scan : Scan) → layout_of content ≡ Ok layout
+    → IsOf layout false root scan → IsGoodTable content root → IsGood content scan
+good_of content layout root scan known is good = rw (is.0, is.2) (rw known at good)
+
+-- ---- What a cursor will find
+
+second : (is_first : Bool) (one other : Rows) → is_first ≡ false → cond is_first one other ≡ other
+second is_first one other is = rw is refl
+
+pub entries_found : (content : List ℕ) (layout : Layout) (index : ℕ) (scan : Scan) → layout_of content ≡ Ok layout
+    → IsOf layout true index scan → (order : List ℕ → Option Ordering)
+    → rows_for content order (Entries scan) ≡ found_in content order index 0
+entries_found content layout index scan known is order = ap (all_equal order) (all_of content layout true index scan known is)
+
+pub rows_found : (content : List ℕ) (layout : Layout) (index table : ℕ) (scan other : Scan) (entry : List ℕ)
+    → layout_of content ≡ Ok layout → IsOf layout true index scan → IsOf layout false table other → eqb table 0 ≡ false
+    → (order : List ℕ → Option Ordering) → rows_for content order (Through scan other entry) ≡ found_in content order index table
+rows_found content layout index table scan other entry known is is_table some order =
+    let entries : Rows = all_equal order (entries_in content index) in
+    ap (λ it. led_to it (all_equal order (all_in content scan))) (all_of content layout false table other known is_table)
+      ∙ ap (λ it. led_to (rows_in content table) (all_equal order it)) (all_of content layout true index scan known is)
+      ∙ sym (second (eqb table 0) entries (led_to (rows_in content table) entries) some)
+
+pub entries_sorted : (content : List ℕ) (layout : Layout) (index : ℕ) (scan : Scan) → layout_of content ≡ Ok layout
+    → IsOf layout true index scan → (order : List ℕ → Option Ordering) → AreSorted order lowest (entries_in content index)
+    → AreSorted order lowest (all_in content scan)
+entries_sorted content layout index scan known is order sorted = rw (all_of content layout true index scan known is) sorted

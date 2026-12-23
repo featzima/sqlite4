@@ -2,8 +2,8 @@
 
 databases.py fuzz FOLDER PART PARTS: SQLite's own damaged test files, each one only once. They are in its databases
 test/fuzzdata*.db. This gives one part of them.
-databases.py made FOLDER SEED SIZE SHELL: databases with this page size, and twelve damaged copies of each that isn't too
-large. SHELL is SQLite's sqlite3."""
+databases.py made FOLDER SEED SIZE SHELL: databases with this page size, which have tables with and without rowids, and
+all kinds of indexes. There are twelve damaged copies of each that isn't too large. SHELL is SQLite's sqlite3."""
 import hashlib
 import random
 import sqlite3
@@ -36,8 +36,16 @@ def value(rng, longest):
         return rng.choice([0, 1, -1, rng.randrange(-128, 128), rng.randrange(-2**31, 2**31), rng.randrange(-2**63, 2**63)])
     if kind < 0.55:
         return rng.choice([0.0, 1.5, -2.0**70, rng.random()])
+    if kind < 0.65:  # Texts that some collations take for equal
+        return rng.choice(["key", "KEY", "Key ", "key  ", "kez", "", " ", "key\0a", "KEY\0b", "[", "{", "_"]) + rng.choice(["", "1", "2 "])
     size = rng.choice([0, 1, rng.randrange(20), rng.randrange(200), rng.randrange(longest)])
-    return rng.randbytes(size) if kind < 0.7 else "".join(rng.choice("abcdefgh é漢") for _ in range(size))
+    return rng.randbytes(size) if kind < 0.75 else "".join(rng.choice("abcdefgh EFGHé漢") for _ in range(size))
+
+
+def keys(rng, columns):
+    """What an index sorts by"""
+    chosen = rng.sample(columns, rng.choice([1, 1, 2, min(3, len(columns)), len(columns)]) if len(columns) > 1 else 1)
+    return ", ".join(column + rng.choice(["", "", " COLLATE nocase", " COLLATE rtrim"]) + rng.choice(["", "", " DESC"]) for column in chosen)
 
 
 def whole(shell, path, rng, size, reserved, vacuum):
@@ -50,17 +58,25 @@ def whole(shell, path, rng, size, reserved, vacuum):
     db.execute("PRAGMA synchronous = off")
     for table in range(4):
         columns = [f"c{i}" for i in range(rng.randrange(1, 12))]
-        db.execute(f"CREATE TABLE t{table}({', '.join(columns)})")
-        if rng.random() < 0.5:
-            db.execute(f"CREATE INDEX i{table} ON t{table}(c0)")
+        has_rowids = rng.random() < 0.75
+        parts = [column + rng.choice(["", "", "", " COLLATE nocase", " COLLATE rtrim"]) for column in columns]
+        if not has_rowids:
+            parts.append(f"PRIMARY KEY({keys(rng, columns)})")
+        elif rng.random() < 0.2:
+            parts.append(f"UNIQUE({keys(rng, columns)})")
+        db.execute(f"CREATE TABLE t{table}({', '.join(parts)}){'' if has_rowids else ' WITHOUT ROWID'}")
+        for index in range(rng.choice([0, 1, 1, 2, 3])):
+            db.execute(f"CREATE INDEX i{table}_{index} ON t{table}({keys(rng, columns)})")
         longest = rng.choice([30, 300, size * 3])
         rows = rng.choice([0, 1, 30, 100 if longest > 300 else 400 if size < 8192 else 1500])
-        db.executemany(
-            f"INSERT OR IGNORE INTO t{table}(rowid, {', '.join(columns)}) VALUES (?{', ?' * len(columns)})",
-            [[rng.choice([None, rng.randrange(-2**63, 2**63), rng.randrange(1, 10**6)])] + [value(rng, longest) for _ in columns]
-             for _ in range(rows)])
+        many = [[rng.choice([None, rng.randrange(-2**63, 2**63), rng.randrange(1, 10**6)])] + [value(rng, longest) for _ in columns]
+                for _ in range(rows)]
+        if not has_rowids:
+            many = [row[1:] for row in many]
+        names = (["rowid"] if has_rowids else []) + columns
+        db.executemany(f"INSERT OR IGNORE INTO t{table}({', '.join(names)}) VALUES (?{', ?' * (len(names) - 1)})", many)
         if rng.random() < 0.5:
-            db.execute(f"DELETE FROM t{table} WHERE rowid % 3 = 0")
+            db.execute(f"DELETE FROM t{table} WHERE {'rowid % 3 = 0' if has_rowids else 'length(c0) = 4'}")
     db.commit()
     db.close()
 

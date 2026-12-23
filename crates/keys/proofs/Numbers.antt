@@ -1,0 +1,106 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Numbers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.keys.crate.needs use
+    number-compare_reals-returns-goal, number-compare_sizes-nonzero_rem-digits-then-integer-whole-goal,
+    number-compare_sizes-returns-goal, number-compare_sizes-returns-then-exponent-ge1075-goal,
+    number-compare_sizes-returns-then-exponent-gt1086-goal, number-compare_sizes-returns-then-exponent-lt1023-goal
+from Rattle.core.specs.Traits.Cmp use int_cmp, nat_cmp
+from Rattle.keys.specs use steps
+from Rattle.keys.specs.Lemmas.Numbers use
+    above_all, below_one, cut_off, is_broken, is_equal, is_less, is_whole, none_below, not_cut_off, reals_in_order
+from RattleGenerated.Prelude use inl, inr, refl, ◌≡◌, ◌≢◌, ◌⊎◌
+from native.Nat use mod-eq_of_lt, mod-lt, mul-le-mul, pow-le-pow_right
+from std.Path use ap, sym, ◌∙◌
+
+pub number-compare_reals-returns {𝓁} : number-compare_reals-returns-goal {𝓁}
+number-compare_reals-returns known =
+    known.cmp.ensures.value ∙ rw (known.in_order.ensures.value, known.in_order-2.ensures.value) refl
+      ∙ reals_in_order known.args.left known.args.right
+
+pub number-compare_sizes-returns-then-exponent-lt1023 {𝓁} : number-compare_sizes-returns-then-exponent-lt1023-goal {𝓁}
+number-compare_sizes-returns-then-exponent-lt1023 known =
+    let integer = known.args.integer in
+    let real = known.args.real in
+    let low : real / 2 ^ 52 < 1023 = rw (← known.exponent.is) known.if-exponent-lt1023.is in
+    elim known.if-integer-gt0.branch [
+      | inl way ↦ way.value-is ∙ sym (below_one integer real low way.if-integer-gt0.is)
+      | inr way ↦
+        let none : integer ≡ 0 = omega only (way.if-integer-gt0.is) in
+        way.value-is
+          ∙ elim way.if-real-gt0.branch [
+              | inl some ↦ some.value-is ∙ sym (is_less 0 real some.if-real-gt0.is)
+              | inr zero ↦ zero.value-is ∙ sym (is_equal 0 real (omega only (zero.if-real-gt0.is)))
+            ]
+          ∙ sym (none_below real) ∙ ap (λ n. nat_cmp (n * 2 ^ 1074) (steps real)) (sym none)
+    ]
+
+pub number-compare_sizes-returns-then-exponent-gt1086 {𝓁} : number-compare_sizes-returns-then-exponent-gt1086-goal {𝓁}
+number-compare_sizes-returns-then-exponent-gt1086 known =
+    sym (above_all known.args.integer known.args.real (rw (← known.exponent.is) known.if-exponent-gt1086.is)
+        known.ranges.integer)
+
+small_power : (n most : ℕ) → n ≤ most → 2 ^ n ≤ 2 ^ most
+small_power n most few = pow-le-pow_right {n = 2} omega few
+
+pub number-compare_sizes-returns-then-exponent-ge1075 {𝓁} : number-compare_sizes-returns-then-exponent-ge1075-goal {𝓁}
+number-compare_sizes-returns-then-exponent-ge1075 known =
+    let integer = known.args.integer in
+    let real = known.args.real in
+    let exponent : known.exponent.result ≡ real / 2 ^ 52 = known.exponent.is in
+    let digits : known.digits.result ≡ 2 ^ 52 + real % 2 ^ 52 = known.digits.is in
+    let more = real / 2 ^ 52 - 1075 in
+    let power : 2 ^ more ≤ 2 ^ 11 = small_power more 11 (omega only (exponent, known.if-exponent-gt1086.is)) in
+    let few : known.digits.result ≤ 2 ^ 53 - 1 = omega only (digits, mod-lt real {m = 2 ^ 52} omega) in
+    let product : known.digits.result * 2 ^ more ≤ (2 ^ 53 - 1) * 2 ^ 11 = mul-le-mul few power in
+    let fits : known.digits.result * 2 ^ more < 2 ^ 64 = omega only (product) in
+    known.cmp.ensures.value
+      ∙ rw (exponent, mod-eq_of_lt fits, digits) refl
+      ∙ sym (is_whole integer real (rw (← exponent) known.if-exponent-ge1075.is))
+
+pub number-compare_sizes-nonzero_rem-digits-then-integer-whole {𝓁}
+    : number-compare_sizes-nonzero_rem-digits-then-integer-whole-goal {𝓁}
+number-compare_sizes-nonzero_rem-digits-then-integer-whole known =
+    let places = known.places.result in
+    let some : 2 ^ 0 ≤ 2 ^ places = small_power 0 places omega in
+    let power : 2 ^ places ≤ 2 ^ 52 =
+        small_power places 52 (omega only (known.places.is, known.if-exponent-lt1023.is)) in
+    let same : (1 * 2 ^ places) % 2 ^ 64 ≡ 2 ^ places =
+        ap (λ n. n % 2 ^ 64) (omega) ∙ mod-eq_of_lt {n = 2 ^ places} (omega only (power)) in
+    omega only (some, same)
+
+pub number-compare_sizes-returns {𝓁} : number-compare_sizes-returns-goal {𝓁}
+number-compare_sizes-returns known =
+    let integer = known.args.integer in
+    let real = known.args.real in
+    let exponent : known.exponent.result ≡ real / 2 ^ 52 = known.exponent.is in
+    let digits : known.digits.result ≡ 2 ^ 52 + real % 2 ^ 52 = known.digits.is in
+    let places = known.places.result in
+    let is_places : places ≡ 1075 - real / 2 ^ 52 = known.places.is ∙ ap (λ n. 1075 - n) exponent in
+    let some : 2 ^ 0 ≤ 2 ^ places = small_power 0 places omega in
+    let power : 2 ^ places ≤ 2 ^ 52 =
+        small_power places 52 (omega only (known.places.is, known.if-exponent-lt1023.is)) in
+    let same : (1 * 2 ^ places) % 2 ^ 64 ≡ 2 ^ places =
+        ap (λ n. n % 2 ^ 64) (omega) ∙ mod-eq_of_lt {n = 2 ^ places} (omega only (power)) in
+    let broken : nat_cmp (integer * 2 ^ 1074) (steps real) ≡ nat_cmp (integer * 2 ^ places) known.digits.result =
+        is_broken integer real (omega only (exponent, known.if-exponent-lt1023.is))
+            (rw (← exponent) known.if-exponent-ge1075.is)
+          ∙ rw (is_places, digits) refl in
+    let whole : known.whole.result ≡ known.digits.result / 2 ^ places = known.whole.is in
+    elim known.after-if-integer-whole.branch [
+      | inl way ↦
+        let rest : 0 < known.digits.result % 2 ^ places = rw same at way.if-digits-gt0.is in
+        way.value-is
+          ∙ sym (broken ∙ cut_off integer known.digits.result (2 ^ places) (omega only (some)) rest (way.if-integer-whole.is ∙ whole))
+      | inr way ↦
+        let either : (integer ≢ known.digits.result / 2 ^ places) ⊎ (known.digits.result % 2 ^ places ≡ 0) =
+            elim way.not-then-integer-whole.branch [
+              | inl other ↦ inl (λ it. other.if-integer-whole.is (it ∙ sym whole))
+              | inr none ↦
+                let rest : known.digits.result % 2 ^ places ≤ 0 = rw same at none.if-digits-gt0.is in
+                inr (omega only (rest))
+            ] in
+        way.value-is ∙ way.cmp-else-integer-whole.ensures.value ∙ ap (nat_cmp integer) whole
+          ∙ sym (broken ∙ not_cut_off integer known.digits.result (2 ^ places) (omega only (some)) either)
+    ]

@@ -44,16 +44,35 @@ fn rows() {
 }
 
 fn columns() {
-    let sql = b"CREATE TABLE t(id INTEGER PRIMARY KEY, \"a name\" VARCHAR(20) NOT NULL DEFAULT 'it''s') STRICT";
-    let columns = capi::columns_new(sql).unwrap();
+    let sql = b"CREATE TABLE t(id INTEGER PRIMARY KEY, \"a name\" VARCHAR(20) UNIQUE NOT NULL DEFAULT 'it''s') STRICT";
+    let mut columns = capi::columns_new(sql).unwrap();
     assert_eq!(capi::columns_options(&columns), 2);
     let numbers = capi::columns_numbers(&columns);
     assert_eq!(numbers.len(), 24);
     assert_eq!((numbers[5], numbers[7]), (68, 18));
     assert_eq!((numbers[17], numbers[19]), (66, 1));
     assert_eq!(capi::columns_bytes(&columns), b"idINTEGERa nameVARCHAR(20)it's");
+    assert_eq!(capi::columns_indexes(&columns), [2, 8]);
+    assert!(capi::columns_add_index(&mut columns, b"CREATE INDEX i ON t(\"a name\" COLLATE nocase DESC, id)"));
+    assert!(!capi::columns_add_index(&mut columns, b"CREATE INDEX i ON t(id + 1)"));
+    assert_eq!(capi::columns_indexes(&columns), [2, 8, 4, 11, 0]);
     capi::columns_free(Some(columns));
     assert!(capi::columns_new(b"CREATE INDEX i ON t(id)").is_none());
+}
+
+/// Goes to the second row of the database's first table, and looks for an entry in what is no index.
+fn lookups(database: &mut capi::Database) {
+    let mut rows = capi::rows_new(database, 1, 1);
+    let answer = capi::rows_from(&mut rows, database, 2);
+    let status = capi::rows_read(&mut rows, database, 0);
+    let first = capi::rows_numbers(&rows).get(1);
+    println!("rowid 2: {answer}, then {status} with {first:?}");
+    let mut entries = capi::rows_entries(database, 1, 1);
+    println!("as an index: {}", capi::rows_read(&mut entries, database, 0));
+    let mut found = capi::rows_found(database, 1, 0, 1, &[0]).unwrap();
+    println!("a search in it: {}", capi::rows_equal(&mut found, database, &[2, 9]));
+    assert_eq!(capi::rows_equal(&mut found, database, &[3, 9, 9]), 21);
+    assert!(capi::rows_found(database, 1, 1, 1, &[6]).is_none());
 }
 
 /// Says how many rows the database's first table has, and what it is made of.
@@ -76,6 +95,7 @@ fn database(path: &str) {
     let format = capi::database_number(&mut database, 2);
     println!("{path}: {count} rows with {size} bytes, status {status}, format {format}");
     capi::rows_free(Some(rows));
+    lookups(&mut database);
     capi::database_free(Some(database));
 }
 

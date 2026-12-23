@@ -1,11 +1,13 @@
-//! A database file and the rows of its tables.
+//! A database file, the rows of its tables and the entries of its indexes.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
+mod cursor;
 pub mod path;
 
-pub use btree::{Scan, Step};
+pub use btree::{Scan, Step, Wanted};
+pub use cursor::Cursor;
 pub use page::{Layout, Problem};
 pub use pager::Refused;
 
@@ -15,6 +17,7 @@ use pager::Pager;
 use std::fs::logged::Logged;
 use vfs::Reader;
 
+ghost { from Rattle.btree.specs use IsSame };
 ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn };
 ghost { from Rattle.vfs.specs use Fits, IsReading };
 
@@ -74,13 +77,25 @@ impl<F: Logged> Database<F> {
     /// Starts to read the table whose root is this page.
     #[total]
     pub fn table(&self, root: u32) -> Scan
-        ensures own { result.layout ≡ self.now.pager.layout }
+        ensures own { (result.layout ≡ self.now.pager.layout) × (result.is_index ≡ false) × (result.root ≡ root) }
         ensures rows {
             (content : List ℕ) → Fits (F-Logged.file self.now.pager.reader.file) content
             → specs.left_in content result ≡ specs.rows_in content root
         }
     {
-        Scan::new(self.pager.layout(), root)
+        Scan::new(self.pager.layout(), false, root)
+    }
+
+    /// Starts to read the index whose root is this page. A table without rowids is stored as an index, too.
+    #[total]
+    pub fn index(&self, root: u32) -> Scan
+        ensures own { (result.layout ≡ self.now.pager.layout) × (result.is_index ≡ true) × (result.root ≡ root) }
+        ensures rows {
+            (content : List ℕ) → Fits (F-Logged.file self.now.pager.reader.file) content
+            → specs.left_in content result ≡ specs.entries_in content root
+        }
+    {
+        Scan::new(self.pager.layout(), true, root)
     }
 
     /// Gives the next row, and puts its record in place of what the buffer had. A scan of another database fails if that
@@ -88,7 +103,7 @@ impl<F: Logged> Database<F> {
     #[inline]
     pub fn next(&mut self, scan: &mut Scan, buffer: &mut Vec<u8>) -> Step
         ensures size { self.new.pager.layout.page_size ≡ self.old.pager.layout.page_size }
-        ensures same { scan.new.layout ≡ scan.old.layout }
+        ensures same { IsSame scan.old scan.new }
         ensures earlier {
             (content : List ℕ) → Fits (F-Logged.file self.new.pager.reader.file) content
             → Fits (F-Logged.file self.old.pager.reader.file) content

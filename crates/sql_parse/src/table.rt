@@ -3,7 +3,9 @@
 //! It gets the text that SQLite keeps in a database, so SQLite has accepted it. For any other text the answer may be None,
 //! or a table that makes no sense.
 
-use crate::token::{Kind, token};
+use crate::index::{Index, Sorted, add, without_repeats};
+use crate::reader::{Reader, copy, is_one_of, is_quote, is_same, lower, unquoted};
+use crate::token::Kind;
 
 ghost { from Rattle.sql_parse.types use End };
 
@@ -15,6 +17,9 @@ pub struct Table {
     /// Without rowids, the rows are in the tree of an index.
     pub has_rowids: bool,
     pub is_strict: bool,
+    /// Those that SQLite makes for the primary key and for what is UNIQUE. The first one of the table `x` has the name
+    /// `sqlite_autoindex_x_1`.
+    pub indexes: Vec<Index>,
 }
 
 #[derive(Drop)]
@@ -29,6 +34,8 @@ pub struct Column {
     pub is_key: bool,
     /// Whether it is NOT NULL. In some tables each column of the primary key is.
     pub is_required: bool,
+    /// The name of the collation that compares its texts
+    pub collation: Vec<u8>,
     pub generated: Generated,
     /// What it holds in rows that are older than the column.
     pub default: Default,
@@ -42,6 +49,16 @@ pub enum Affinity {
     Numeric,
     Integer,
     Real,
+}
+
+/// A column, and what its constraints make besides.
+#[derive(Drop)]
+struct Definition {
+    column: Column,
+    /// Whether it is another name for the rowid.
+    is_rowid: bool,
+    /// Whether it gets an index, and then whether that is in descending order.
+    index: Option<bool>,
 }
 
 /// Whether an expression gives the column's value. The rows only have it if it's stored.
@@ -81,131 +98,7 @@ const TABLE_CONSTRAINTS: [&[u8]; 5] = [b"constraint", b"primary", b"unique", b"c
 /// The types that a STRICT table can have
 const TYPES: [&[u8]; 6] = [b"any", b"blob", b"int", b"integer", b"real", b"text"];
 
-#[inline]
-fn lower(byte: u8) -> u8 {
-    if matches!(byte, b'A'..=b'Z') { byte + 32 } else { byte }
-}
-
-/// Whether two names are the same. As in SQLite, only the letters from A to Z may be small in one and capital in the other.
-fn is_same(one: &[u8], other: &[u8]) -> bool {
-    if one.len() != other.len() {
-        return false;
-    }
-    let mut place = 0;
-    while place < one.len() {
-        if lower(one[place]) != lower(other[place]) {
-            return false;
-        }
-        place += 1;
-    }
-    true
-}
-
-fn is_one_of(word: &[u8], words: &[&[u8]]) -> bool {
-    for &other in words {
-        if is_same(word, other) {
-            return true;
-        }
-    }
-    false
-}
-
-/// A token that is neither a space nor a comment.
-#[derive(Clone, Copy)]
-struct Part {
-    kind: Kind,
-    start: usize,
-    end: usize,
-}
-
-/// The next one from a place on.
-fn part(sql: &[u8], place: usize) -> Part
-    requires { place ≤ length sql.now }
-    ensures within { (place ≤ result.start) × (result.start ≤ result.end) × (result.end ≤ length sql.now) }
-    ensures moves { result.kind ≢ End → result.start < result.end }
-{
-    let mut start = place;
-    loop {
-        let (kind, end) = token(sql, start);
-        if !matches!(kind, Kind::Space | Kind::Comment) {
-            return Part { kind, start, end };
-        }
-        start = end;
-    }
-}
-
-/// Goes through a statement.
-#[derive(Clone, Copy)]
-struct Reader<'a> {
-    sql: &'a [u8],
-    /// The token at hand
-    part: Part,
-    ghost within: { (part.start ≤ part.end) × (part.end ≤ length sql.now) },
-    ghost moves: { part.kind ≢ End → part.start < part.end },
-}
-
 impl<'a> Reader<'a> {
-    fn new(sql: &'a [u8]) -> Reader<'a> {
-        Reader { sql, part: part(sql, 0) }
-    }
-
-    fn advance(&mut self)
-        ensures { self.new.sql ≡ self.old.sql }
-        ensures moves { self.old.part.end ≤ self.new.part.start }
-    {
-        self.part = part(self.sql, self.part.end);
-    }
-
-    fn text(&self) -> &'a [u8] {
-        &self.sql[self.part.start..self.part.end]
-    }
-
-    /// Whether the token is this word.
-    fn is(&self, word: &[u8]) -> bool
-        ensures { result ≡ true → self.now.part.kind ≢ End }
-    {
-        matches!(self.part.kind, Kind::Word) && is_same(self.text(), word)
-    }
-
-    fn is_any(&self, words: &[&[u8]]) -> bool {
-        matches!(self.part.kind, Kind::Word) && is_one_of(self.text(), words)
-    }
-
-    /// Goes on if the token is this word, and says whether it was.
-    fn take(&mut self, word: &[u8]) -> bool
-        ensures { self.new.sql ≡ self.old.sql }
-        ensures moves { result ≡ true → self.old.part.start < self.new.part.start }
-        ensures stays { result ≡ false → self.new ≡ self.old }
-    {
-        if !self.is(word) {
-            return false;
-        }
-        self.advance();
-        true
-    }
-
-    /// Goes behind the token, or behind the whole group if it opens one, and says where that ends.
-    fn skip(&mut self) -> usize
-        ensures { self.new.sql ≡ self.old.sql }
-        ensures moves { self.old.part.kind ≢ End → self.old.part.start < self.new.part.start }
-        ensures within { (self.old.part.start ≤ result) × (result ≤ length self.old.sql.now) × (self.old.part.start ≤ self.new.part.start) }
-    {
-        let mut depth = 0u64;
-        loop {
-            match self.part.kind {
-                Kind::End => return self.part.end,
-                Kind::Open => depth = depth.wrapping_add(1),
-                Kind::Close => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            let end = self.part.end;
-            self.advance();
-            if depth == 0 {
-                return end;
-            }
-        }
-    }
-
     /// Reads a type, which may have several words, and one or two numbers in parentheses. It may also be missing.
     fn declared(&mut self) -> &'a [u8]
         ensures { self.new.sql ≡ self.old.sql }
@@ -230,68 +123,68 @@ impl<'a> Reader<'a> {
         &self.sql[start..end]
     }
 
-    /// Reads the definition of a column, and says whether it is another name for the rowid.
-    fn column(&mut self) -> (Column, bool)
+    /// Reads the definition of a column.
+    fn column(&mut self) -> Definition
         ensures { self.new.sql ≡ self.old.sql }
         ensures moves { self.old.part.start ≤ self.new.part.start }
     {
         let name = unquoted(self.text());
         self.advance();
         let (declared, affinity, is_integer) = type_of(self.declared());
-        let mut column = Column {
+        let column = Column {
             name,
             declared,
             affinity,
             is_integer,
             is_key: false,
             is_required: false,
+            collation: copy(b"BINARY"),
             generated: Generated::No,
             default: Default { kind: Written::Null, text: Vec::new() },
         };
-        let mut can_be_rowid = is_integer;
+        let mut definition = Definition { column, is_rowid: false, index: None };
         while !matches!(self.part.kind, Kind::End | Kind::Comma | Kind::Close) {
-            if self.constraint(&mut column) {
-                can_be_rowid = false;
-            }
+            self.constraint(&mut definition);
         }
-        let is_rowid = can_be_rowid && column.is_key;
-        (column, is_rowid)
+        definition
     }
 
-    /// Reads a part of what follows a column's type. It says whether that is a PRIMARY KEY in descending order, which can't
-    /// stand for the rowid.
-    fn constraint(&mut self, column: &mut Column) -> bool
+    /// Reads a part of what follows a column's type.
+    fn constraint(&mut self, definition: &mut Definition)
         requires { self.old.part.kind ≢ End }
         ensures { self.new.sql ≡ self.old.sql }
         ensures moves { self.old.part.start < self.new.part.start }
     {
         if self.take(b"not") {
             if self.take(b"null") {
-                column.is_required = true;
+                definition.column.is_required = true;
             }
-            return false;
-        }
-        if self.take(b"primary") {
+        } else if self.take(b"primary") {
             self.take(b"key");
-            column.is_key = true;
-            return self.is(b"desc");
-        }
-        if self.take(b"default") {
-            column.default = self.default();
-            return false;
-        }
-        if self.take(b"as") {
+            definition.column.is_key = true;
+            let is_descending = self.is(b"desc");
+            if definition.column.is_integer && !is_descending {
+                definition.is_rowid = true;
+            } else {
+                definition.add_index(is_descending);
+            }
+        } else if self.take(b"unique") {
+            definition.add_index(false);
+        } else if self.take(b"collate") {
+            definition.column.collation = unquoted(self.text());
             self.skip();
-            column.generated = if self.is(b"stored") { Generated::Stored } else { Generated::Virtual };
-            return false;
-        }
-        // A name follows these, or another word that means nothing here.
-        if self.take(b"constraint") || self.take(b"collate") || self.take(b"references") || self.take(b"match") || self.take(b"set") {
+        } else if self.take(b"default") {
+            definition.column.default = self.default();
+        } else if self.take(b"as") {
             self.skip();
-            return false;
+            definition.column.generated = if self.is(b"stored") { Generated::Stored } else { Generated::Virtual };
+        } else {
+            // A name follows these, or another word that means nothing here.
+            if !self.take(b"constraint") && !self.take(b"references") && !self.take(b"match") {
+                self.take(b"set");
+            }
+            self.skip();
         }
-        self.skip();
-        false
     }
 
     /// Reads what follows DEFAULT.
@@ -351,54 +244,106 @@ impl<'a> Reader<'a> {
         Default { kind, text: Vec::new() }
     }
 
-    /// Reads the constraints of the table, and gives the names of the columns of its primary key.
-    fn table_constraints(&mut self) -> Vec<Vec<u8>>
+    /// Reads the constraints of the table.
+    fn constraints(&mut self, table: &mut Table, key: &mut Key)
         ensures { self.new.sql ≡ self.old.sql }
         ensures moves { self.old.part.start ≤ self.new.part.start }
     {
-        let mut key = Vec::new();
         while !matches!(self.part.kind, Kind::End | Kind::Close) {
-            if self.take(b"constraint") {
-                self.skip();
-            } else if self.take(b"primary") {
+            let is_primary = self.take(b"primary");
+            if is_primary {
                 self.take(b"key");
-                key = self.names();
+            }
+            if is_primary || self.take(b"unique") {
+                let start = *self;
+                match self.parts(&table.columns, is_primary) {
+                    Some(parts) => table.sort(parts, is_primary, key),
+                    None => {
+                        key.is_known = false;
+                        *self = start;
+                        self.skip();
+                    }
+                }
             } else {
+                // The name of a constraint may be such a word, too.
+                self.take(b"constraint");
                 self.skip();
             }
         }
-        key
+    }
+}
+
+impl Definition {
+    /// Notes that a constraint needs an index. All of a column's constraints share the first one.
+    fn add_index(&mut self, is_descending: bool) {
+        if self.index.is_none() {
+            self.index = Some(is_descending);
+        }
+    }
+}
+
+/// What is known of the primary key before the statement ends.
+#[derive(Drop)]
+struct Key {
+    /// Whether it is an INTEGER PRIMARY KEY in descending order. That only counts in a table without rowids.
+    is_descending: bool,
+    /// Whether all constraints made sense.
+    is_known: bool,
+}
+
+impl Table {
+    /// Takes what a PRIMARY KEY or UNIQUE of the table says. The primary key may be the rowid, and then it has no index.
+    fn sort(&mut self, parts: Vec<Sorted>, is_primary: bool, key: &mut Key) {
+        if is_primary {
+            let mut place = 0;
+            while place < parts.len() {
+                let column = parts[place].column;
+                if column < self.columns.len() {
+                    self.columns[column].is_key = true;
+                    if parts.len() == 1 && self.columns[column].is_integer {
+                        self.rowid = Some(column);
+                        key.is_descending = parts[0].is_descending;
+                        return;
+                    }
+                }
+                place += 1;
+            }
+        }
+        add(&mut self.indexes, parts, is_primary);
     }
 
-    /// Reads a list in parentheses, and gives the name at the start of each part. More words may follow it.
-    fn names(&mut self) -> Vec<Vec<u8>>
-        ensures { self.new.sql ≡ self.old.sql }
-        ensures moves { self.old.part.start ≤ self.new.part.start }
-    {
-        let mut names = Vec::new();
-        let mut depth = 0u64;
-        let mut is_start = false;
-        while !matches!(self.part.kind, Kind::End) {
-            match self.part.kind {
-                Kind::Open => {
-                    depth = depth.wrapping_add(1);
-                    is_start = true;
-                }
-                Kind::Close => depth = depth.wrapping_sub(1),
-                Kind::Comma => is_start = true,
-                _ => {
-                    if is_start {
-                        names.push(unquoted(self.text()));
-                    }
-                    is_start = false;
-                }
-            }
-            self.advance();
-            if depth == 0 {
-                break;
+    /// Adds a column, and the index that its constraints ask for.
+    fn add(&mut self, definition: Definition) {
+        let Definition { column, is_rowid, index } = definition;
+        let place = self.columns.len();
+        if is_rowid {
+            self.rowid = Some(place);
+        }
+        if let Some(is_descending) = index {
+            let mut parts = Vec::new();
+            parts.push(Sorted { column: place, collation: copy(&column.collation), is_descending });
+            add(&mut self.indexes, parts, column.is_key && !is_rowid);
+        }
+        self.columns.push(column);
+    }
+
+    /// Turns the primary key into what a table without rowids sorts its rows by.
+    fn sort_by_key(&mut self, is_descending: bool) {
+        if let Some(column) = self.rowid {
+            self.rowid = None;
+            if column < self.columns.len() {
+                let mut parts = Vec::new();
+                parts.push(Sorted { column, collation: copy(&self.columns[column].collation), is_descending });
+                add(&mut self.indexes, parts, true);
             }
         }
-        names
+        let mut place = 0;
+        while place < self.indexes.len() {
+            if self.indexes[place].is_primary {
+                self.indexes[place].parts = without_repeats(&self.indexes[place].parts);
+            }
+            place += 1;
+        }
     }
 }
 
@@ -412,46 +357,36 @@ pub fn read(sql: &[u8]) -> Option<Table> {
     if !matches!(reader.part.kind, Kind::Open) {
         return None;
     }
-    let mut table = Table { columns: Vec::new(), rowid: None, has_rowids: true, is_strict: false };
-    let mut key = Vec::new();
+    let mut table = Table { columns: Vec::new(), rowid: None, has_rowids: true, is_strict: false, indexes: Vec::new() };
+    let mut key = Key { is_descending: false, is_known: true };
     while matches!(reader.part.kind, Kind::Open | Kind::Comma) {
         reader.advance();
         if reader.is_any(&TABLE_CONSTRAINTS) {
-            key = reader.table_constraints();
+            reader.constraints(&mut table, &mut key);
         } else {
-            let (column, is_rowid) = reader.column();
-            if is_rowid {
-                table.rowid = Some(table.columns.len());
-            }
-            table.columns.push(column);
+            table.add(reader.column());
         }
     }
     if !matches!(reader.part.kind, Kind::Close) {
         return None;
     }
-    let is_only = key.len() == 1;
-    let mut place = 0;
-    while place < key.len() {
-        if let Some(column) = place_of(&table.columns, &key[place]) {
-            table.columns[column].is_key = true;
-            if is_only && table.columns[column].is_integer {
-                table.rowid = Some(column);
-            }
-        }
-        place += 1;
-    }
     while !matches!(reader.part.kind, Kind::End) {
         if reader.take(b"without") {
             table.has_rowids = false;
-            table.rowid = None;
         } else if reader.take(b"strict") {
             table.is_strict = true;
         } else {
             reader.skip();
         }
     }
+    if !table.has_rowids {
+        table.sort_by_key(key.is_descending);
+    }
     if table.is_strict || !table.has_rowids {
         settle(&mut table);
+    }
+    if !key.is_known {
+        table.indexes.clear();
     }
     Some(table)
 }
@@ -475,7 +410,7 @@ fn settle(table: &mut Table) {
     }
 }
 
-fn place_of(columns: &[Column], name: &[u8]) -> Option<usize>
+pub fn place_of(columns: &[Column], name: &[u8]) -> Option<usize>
     ensures { (place : ℕ) → result ≡ Some place → place < length columns.now }
 {
     let mut place = 0;
@@ -486,33 +421,6 @@ fn place_of(columns: &[Column], name: &[u8]) -> Option<usize>
         place += 1;
     }
     None
-}
-
-fn is_quote(byte: u8) -> bool {
-    matches!(byte, b'"' | b'\'' | b'`' | b'[')
-}
-
-/// What stands between the quotes at the start, or everything if there are none. Two closing quotes in a row are one that
-/// belongs to it.
-fn unquoted(text: &[u8]) -> Vec<u8> {
-    let mut found = Vec::new();
-    if text.is_empty() || !is_quote(text[0]) {
-        found.extend_from_slice(text);
-        return found;
-    }
-    let quote = if text[0] == b'[' { b']' } else { text[0] };
-    let mut place = 1;
-    while place < text.len() {
-        if text[place] == quote {
-            place += 1;
-            if place >= text.len() || text[place] != quote {
-                break;
-            }
-        }
-        found.push(text[place]);
-        place += 1;
-    }
-    found
 }
 
 /// A type as SQLite shows it, what it means, and whether it is just INTEGER. SQLite looks for words in it, such as INT, and

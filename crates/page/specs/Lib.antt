@@ -5,10 +5,11 @@ pub mod Lemmas
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Rattle.core.specs.Numbers.Bits use of_big_endian
 from Rattle.core.specs.Numbers.Int use signed
-from Rattle.page.types use Cell, Damaged, Layout, Node, NotADatabase, Problem
+from Rattle.page.types use Cell, Child, Damaged, Entry, Item, Layout, Lost, Node, NotADatabase, Problem
 from Rattle.varint.specs use varint
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, leb, ltb, not, take, true, ◌&&◌, ◌||◌, ◌∷◌
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, ltb, not, take, true, ℤ, ◌&&◌, ◌||◌,
+    ◌∷◌, ◌≤◌, ◌<◌
 from native.List use get_or
 
 -- The number in the `size` bytes at `start`, the highest first.
@@ -66,21 +67,26 @@ layout header size =
             size = size;
         })))))
 
--- ---- A page of a table
+-- ---- A page of a B-tree
 
 -- The first page starts with the header of the file.
 abbrev pub node_start : (number : ℕ) → ℕ
 node_start number = cond (eqb number 1) 100 0
 
--- The start of a page that has rows (13) or children (5). None for any other, or if it has too many cells.
+-- The mark of a page: a leaf of a table (13) or of an index (10), or a page with children (5 and 2).
+abbrev pub is_mark : ℕ → Bool
+is_mark mark = eqb mark 13 || eqb mark 10 || eqb mark 5 || eqb mark 2
+
+-- The start of a page. None if it has no such mark, or too many cells.
 abbrev pub node : Layout → (number : ℕ) → List ℕ → Option Node
 node layout number bytes =
-    cond ((eqb (byte_at (node_start number) bytes) 13 || eqb (byte_at (node_start number) bytes) 5)
+    cond (is_mark (byte_at (node_start number) bytes)
           && leb (number_at 2 (node_start number + 3) bytes) ((layout.page_size - 8) / 6))
         (Some (record {
-            is_leaf = eqb (byte_at (node_start number) bytes) 13;
+            is_leaf = leb 10 (byte_at (node_start number) bytes);
+            is_index = eqb (byte_at (node_start number) bytes) 10 || eqb (byte_at (node_start number) bytes) 2;
             count = number_at 2 (node_start number + 3) bytes;
-            places = node_start number + cond (eqb (byte_at (node_start number) bytes) 13) 8 12;
+            places = node_start number + cond (leb 10 (byte_at (node_start number) bytes)) 8 12;
         }))
         None
 
@@ -98,16 +104,19 @@ child layout node bytes index =
     cond (leb (child_start layout node bytes index + 4) layout.page_size)
         (number_at 4 (child_start layout node bytes index) bytes) 0
 
--- ---- A row
+-- ---- A row or an entry
 
--- How many bytes of a record are on its leaf. The others are on overflow pages.
+-- How many bytes of a record are on its page. The others are on overflow pages.
 abbrev pub least_local : (usable : ℕ) → ℕ
 least_local usable = (usable - 12) * 32 / 255 - 23
 
-abbrev pub local_size : (usable size : ℕ) → ℕ
-local_size usable size =
-    cond (leb size (usable - 35)) size
-    (cond (leb (least_local usable + (size - least_local usable) % (usable - 4)) (usable - 35))
+abbrev pub most_local : (usable : ℕ) (is_index : Bool) → ℕ
+most_local usable is_index = cond is_index ((usable - 12) * 64 / 255 - 23) (usable - 35)
+
+abbrev pub local_size : (usable : ℕ) (is_index : Bool) (size : ℕ) → ℕ
+local_size usable is_index size =
+    cond (leb size (most_local usable is_index)) size
+    (cond (leb (least_local usable + (size - least_local usable) % (usable - 4)) (most_local usable is_index))
         (least_local usable + (size - least_local usable) % (usable - 4)) (least_local usable))
 
 -- The size of a record, from an integer that took `taken` bytes. SQLite takes only seven bits of a ninth byte here, and
@@ -115,28 +124,76 @@ local_size usable size =
 abbrev pub record_size : (value taken : ℕ) → ℕ
 record_size value taken = cond (eqb taken 9) (value / 256 * 128 + value % 128) value % 2 ^ 32
 
--- None if the row isn't wholly on the part of the page that SQLite uses.
-abbrev pub cell_with : Layout → (rowid size start : ℕ) → Option Cell
-cell_with layout rowid size start =
-    cond (leb (start + local_size layout.usable size) layout.usable
-          && (leb size (local_size layout.usable size)
-              || leb (start + local_size layout.usable size + 4) layout.page_size))
+-- None if the record isn't wholly on the part of the page that SQLite uses.
+abbrev pub cell_with : Layout → (is_index : Bool) (rowid size start : ℕ) → Option Cell
+cell_with layout is_index rowid size start =
+    cond (leb (start + local_size layout.usable is_index size) layout.usable
+          && (leb size (local_size layout.usable is_index size)
+              || leb (start + local_size layout.usable is_index size + 4) layout.page_size))
         (Some (record {
             rowid = signed 64 rowid;
             size = size;
             start = start;
-            local = local_size layout.usable size;
+            local = local_size layout.usable is_index size;
         }))
         None
 
--- The row at `place`: the size of its record, its rowid, and then the record.
-abbrev pub cell : Layout → List ℕ → (place : ℕ) → Option Cell
-cell layout bytes place =
+-- The row at `place`: the size of its record, its rowid, and then the record. An entry of an index has no rowid there.
+abbrev pub cell : Layout → (is_index : Bool) → List ℕ → (place : ℕ) → Option Cell
+cell layout is_index bytes place =
     elim (varint (drop place bytes)) [
       | None ↦ None
       | Some size ↦
-        elim (varint (drop (place + size.1) bytes)) [
-          | None ↦ None
-          | Some rowid ↦ cell_with layout rowid.0 (record_size size.0 size.1) (place + size.1 + rowid.1)
-        ]
+        cond is_index (cell_with layout true 0 (record_size size.0 size.1) (place + size.1))
+            (elim (varint (drop (place + size.1) bytes)) [
+              | None ↦ None
+              | Some rowid ↦ cell_with layout false rowid.0 (record_size size.0 size.1) (place + size.1 + rowid.1)
+            ])
     ]
+
+-- What every cell that was read keeps to.
+abbrev pub Fits : Layout → Cell → Type 0
+Fits layout cell =
+    (cell.start + cell.local ≤ layout.usable) × (cell.local ≤ cell.size) × (cell.size < 2 ^ 32)
+    × (cell.local < cell.size → cell.start + cell.local + 4 ≤ layout.page_size)
+
+-- ---- What a page has, in the order of the tree
+
+abbrev pub entry : Option Cell → Item
+entry None = Lost
+entry (Some cell) = Entry cell
+
+abbrev pub items : Node → ℕ
+items node = cond node.is_leaf node.count (cond node.is_index (2 * node.count + 1) (node.count + 1))
+
+-- A leaf has cells, and any other page of a table children. One of an index has a child, a cell, a child and so on.
+abbrev pub item : Layout → Node → List ℕ → (index : ℕ) → Item
+item layout node bytes index =
+    cond node.is_leaf (entry (cell layout node.is_index bytes (pointer layout node bytes index)))
+    (cond (not node.is_index) (Child (child layout node bytes index))
+    (cond (eqb (index % 2) 0) (Child (child layout node bytes (index / 2)))
+        (entry (cell layout true bytes (pointer layout node bytes (index / 2) + 4)))))
+
+-- ---- What a search reads
+
+-- Where the size of a record ends that starts at `place`. A search in SQLite looks for the first byte under 128 there, and
+-- doesn't stop at the ninth.
+abbrev pub after_size : (place : ℕ) → List ℕ → Option ℕ
+after_size _ [] = None
+after_size place (byte ∷ rest) = cond (ltb byte 128) (Some (place + 1)) (after_size (place + 1) rest)
+
+abbrev pub key_from : (start : Option ℕ) → List ℕ → Option ℤ
+key_from None _ = None
+key_from (Some start) bytes =
+    elim (varint (drop start bytes)) [
+      | None ↦ None
+      | Some rowid ↦ Some (signed 64 rowid.0)
+    ]
+
+-- The rowid in a table's cell: behind the size of a record on a leaf, and behind the number of a child on any other page.
+abbrev pub key : Layout → Node → List ℕ → (index : ℕ) → Option ℤ
+key layout node bytes index =
+    key_from
+        (cond node.is_leaf (after_size (pointer layout node bytes index) (drop (pointer layout node bytes index) bytes))
+            (Some (pointer layout node bytes index + 4)))
+        bytes

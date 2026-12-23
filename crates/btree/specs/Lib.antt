@@ -1,16 +1,18 @@
--- The rows of a table, from "B-tree Pages" and "Cell Payload Overflow Pages" in
+-- The rows of a table and the entries of an index, from "B-tree Pages" and "Cell Payload Overflow Pages" in
 -- https://www.sqlite.org/fileformat2.html. A `disk` gives the bytes of each page by its number.
 
 pub mod Lemmas
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌, ◌<◌
-from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step
-from Rattle.page.specs use cell, child, node, number_at, pointer
-from Rattle.page.types use Cell, Layout, Node
+from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step, scan-Scan as Scan
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_lt, rank
+from Rattle.page.specs use child, item, items, key, node, number_at
+from Rattle.page.types use Cell, Child, Entry, Item, Layout, Lost, Node
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, take, true, ℤ, ⊤, ◌&&◌,
-    ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, max, min, not, take, true,
+    ℤ, ⊤, ◌&&◌, ◌++◌, ◌<ℤ◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤ℤ◌
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ
 
--- What a table gives, in order: rows, and then its end or damage.
+-- What a tree gives, in order: rows, and then its end or damage. The entries of an index are rows too, with 0 as rowid.
 pub data Rows : Type 0 where
   whole : Rows
   damaged : Rows
@@ -71,71 +73,79 @@ Reads _ (Some (Row _)) _ = ⊥
 
 -- ---- A tree
 
--- The rows of `left` cells of a leaf, from `index` on.
-abbrev pub leaf_rows : Layout → (disk : ℕ → List ℕ) → Node → (bytes : List ℕ) → (left index : ℕ) → Rows
-leaf_rows _ _ _ _ zero _ = whole
-leaf_rows layout disk node bytes (suc left) index =
-    elim (cell layout bytes (pointer layout node bytes index)) [
+-- What an item has, and then all the others. `rows` gives all that is under the child with a number.
+abbrev pub item_before : (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → (bytes : List ℕ) → Item → (others : Rows) → Rows
+item_before _ _ _ _ Lost _ = damaged
+item_before rows _ _ _ (Child number) others = before (rows number) others
+item_before _ layout disk bytes (Entry cell) others =
+    elim (record_of layout disk bytes cell) [
       | None ↦ damaged
-      | Some cell ↦
-        elim (record_of layout disk bytes cell) [
-          | None ↦ damaged
-          | Some payload ↦ row cell.rowid payload (leaf_rows layout disk node bytes left (index + 1))
-        ]
+      | Some payload ↦ row cell.rowid payload others
     ]
 
--- The rows of `left` children, from `index` on. `rows` gives those of the child with a number.
-abbrev pub child_rows : (rows : ℕ → Rows) → Layout → Node → (bytes : List ℕ) → (left index : ℕ) → Rows
-child_rows _ _ _ _ zero _ = whole
-child_rows rows layout node bytes (suc left) index =
-    before (rows (child layout node bytes index)) (child_rows rows layout node bytes left (index + 1))
+-- What `left` items of a page have, from `index` on.
+abbrev pub item_rows :
+    (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → Node → (bytes : List ℕ) → (left index : ℕ) → Rows
+item_rows _ _ _ _ _ zero _ = whole
+item_rows rows layout disk node bytes (suc left) index =
+    item_before rows layout disk bytes (item layout node bytes index) (item_rows rows layout disk node bytes left (index + 1))
 
--- What a page has from its cell or child `index` on.
+-- What a page has from an item on.
 abbrev pub node_rows :
     (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → (bytes : List ℕ) → Option Node → (index : ℕ) → Rows
 node_rows _ _ _ _ None _ = damaged
-node_rows rows layout disk bytes (Some node) index =
-    cond node.is_leaf (leaf_rows layout disk node bytes (node.count - index) index)
-        (child_rows rows layout node bytes (node.count + 1 - index) index)
+node_rows rows layout disk bytes (Some node) index = item_rows rows layout disk node bytes (items node - index) index
 
 abbrev pub page_rows : (rows : ℕ → Rows) → Layout → (disk : ℕ → List ℕ) → (number index : ℕ) → Rows
 page_rows rows layout disk number index =
     node_rows rows layout disk (disk number) (node layout number (disk number)) index
 
--- Only a root may have no cells: that of an empty table, or the first page while it has a single child.
-abbrev pub has_cells : (is_root : Bool) (number : ℕ) → Option Node → Bool
-has_cells _ _ None = false
-has_cells is_root number (Some node) = not (eqb node.count 0) || is_root && (node.is_leaf || eqb number 1)
+-- Whether a page can be in a tree. Only a root may have no cells: that of an empty tree, or the first page while it has a
+-- single child.
+abbrev pub belongs : (is_index is_root : Bool) (number : ℕ) → Option Node → Bool
+belongs _ _ _ None = false
+belongs is_index is_root number (Some node) =
+    cond is_index node.is_index (not node.is_index)
+        && (not (eqb node.count 0) || is_root && (node.is_leaf || eqb number 1))
 
-abbrev pub is_sound : Layout → (disk : ℕ → List ℕ) → (is_root : Bool) (number : ℕ) → Bool
-is_sound layout disk is_root number =
-    is_page layout number && has_cells is_root number (node layout number (disk number))
+abbrev pub is_sound : Layout → (disk : ℕ → List ℕ) → (is_index is_root : Bool) (number : ℕ) → Bool
+is_sound layout disk is_index is_root number =
+    is_page layout number && belongs is_index is_root number (node layout number (disk number))
 
 -- The rows of the tree that starts at a page, if it has at most this many levels.
-abbrev pub tree : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → (is_root : Bool) (number : ℕ) → Rows
-tree zero _ _ _ _ = damaged
-tree (suc levels) layout disk is_root number =
-    cond (is_sound layout disk is_root number) (page_rows (tree levels layout disk false) layout disk number 0) damaged
+abbrev pub tree : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → (is_index is_root : Bool) (number : ℕ) → Rows
+tree zero _ _ _ _ _ = damaged
+tree (suc levels) layout disk is_index is_root number =
+    cond (is_sound layout disk is_index is_root number)
+        (page_rows (tree levels layout disk is_index false) layout disk number 0) damaged
 
--- The rows of the table with this root. A file that is empty has an empty table at page 1.
-abbrev pub table : Layout → (disk : ℕ → List ℕ) → (root : ℕ) → Rows
-table layout disk root =
-    cond (eqb layout.count 0 && eqb root 1) whole (tree most_levels layout disk true root)
+-- The rows of the tree with this root. A file that is empty has an empty table at page 1.
+abbrev pub whole_tree : Layout → (disk : ℕ → List ℕ) → (is_index : Bool) (root : ℕ) → Rows
+whole_tree layout disk is_index root =
+    cond (eqb layout.count 0 && eqb root 1) whole (tree most_levels layout disk is_index true root)
 
 -- ---- A scan
 
 -- What is left at the places of a scan, whose first one is in the root: the rest of the last one's page, then of the
 -- one before it, and so on. `after` comes behind all of them.
-abbrev pub pending : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → List Place → (after : Rows) → Rows
-pending _ _ _ [] after = after
-pending levels layout disk (place ∷ rest) after =
-    pending (levels - 1) layout disk rest
-        (before (page_rows (tree (levels - 1) layout disk false) layout disk place.number place.next) after)
+abbrev pub pending : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → (is_index : Bool) → List Place → (after : Rows) → Rows
+pending _ _ _ _ [] after = after
+pending levels layout disk is_index (place ∷ rest) after =
+    pending (levels - 1) layout disk is_index rest
+        (before (page_rows (tree (levels - 1) layout disk is_index false) layout disk place.number place.next) after)
 
 -- What a scan with these fields still has to give.
-abbrev pub left : Layout → (disk : ℕ → List ℕ) → (root : ℕ) (has_begun : Bool) → List Place → Rows
-left layout disk root has_begun places =
-    cond has_begun (pending most_levels layout disk places whole) (table layout disk root)
+abbrev pub left :
+    Layout → (disk : ℕ → List ℕ) → (is_index : Bool) (root : ℕ) (has_begun : Bool) → List Place → Rows
+left layout disk is_index root has_begun places =
+    cond has_begun (pending most_levels layout disk is_index places whole) (whole_tree layout disk is_index root)
+
+abbrev pub left_in : (disk : ℕ → List ℕ) → Scan → Rows
+left_in disk scan = left scan.layout disk scan.is_index scan.root scan.has_begun scan.places
+
+-- Whether two scans go through the same tree.
+abbrev pub IsSame : (old new : Scan) → Type 0
+IsSame old new = (new.layout ≡ old.layout) × (new.is_index ≡ old.is_index) × (new.root ≡ old.root)
 
 -- How a step goes from what was left to what is left now. If a page can't be read, it says nothing.
 abbrev pub Gives : (rows : Rows) → Step → (bytes : List ℕ) → (rest : Rows) → Type 0
@@ -145,14 +155,15 @@ Gives rows Damaged _ rest = (rows ≡ damaged) × (rest ≡ whole)
 Gives _ Failed _ _ = ⊤
 
 -- What it means that a scan goes down to a page, or that it can't.
-abbrev pub Enters : Layout → (disk : ℕ → List ℕ) → (levels : ℕ) (is_root : Bool) (number : ℕ) → Option Step → Type 0
-Enters layout disk levels is_root number None =
-    tree levels layout disk is_root number
-    ≡ page_rows (tree (levels - 1) layout disk false) layout disk number 0
-Enters layout disk levels is_root number (Some Damaged) = tree levels layout disk is_root number ≡ damaged
-Enters _ _ _ _ _ (Some Failed) = ⊤
-Enters _ _ _ _ _ (Some End) = ⊥
-Enters _ _ _ _ _ (Some (Row _)) = ⊥
+abbrev pub Enters :
+    Layout → (disk : ℕ → List ℕ) → (is_index : Bool) (levels : ℕ) (is_root : Bool) (number : ℕ) → Option Step → Type 0
+Enters layout disk is_index levels is_root number None =
+    tree levels layout disk is_index is_root number
+    ≡ page_rows (tree (levels - 1) layout disk is_index false) layout disk number 0
+Enters layout disk is_index levels is_root number (Some Damaged) = tree levels layout disk is_index is_root number ≡ damaged
+Enters _ _ _ _ _ _ (Some Failed) = ⊤
+Enters _ _ _ _ _ _ (Some End) = ⊥
+Enters _ _ _ _ _ _ (Some (Row _)) = ⊥
 
 -- The same for a single move of the scan, which may also go to another page and give no step.
 abbrev pub GoesOn : (rows : Rows) → Option Step → (bytes : List ℕ) → (rest : Rows) → Type 0
@@ -162,9 +173,230 @@ GoesOn rows (Some End) _ rest = (rows ≡ whole) × (rest ≡ whole)
 GoesOn rows (Some Damaged) _ _ = rows ≡ damaged
 GoesOn _ (Some Failed) _ _ = ⊤
 
+-- ---- Order
+
+-- Whether a scan gets to the end.
+abbrev pub IsWhole : Rows → Type 0
+IsWhole whole = ⊤
+IsWhole damaged = ⊥
+IsWhole (row _ _ rest) = IsWhole rest
+
+-- Whether each row has some property.
+abbrev pub Each : (Has : ℤ → List ℕ → Type 0) → Rows → Type 0
+Each _ whole = ⊤
+Each _ damaged = ⊤
+Each Has (row rowid bytes rest) = Has rowid bytes × Each Has rest
+
+-- The rowids that a search reads on a page can be read, and they ascend.
+abbrev pub Ascends : Layout → Node → List ℕ → Type 0
+Ascends layout node bytes =
+    ((index : ℕ) → index < node.count → key layout node bytes index ≢ None)
+    × ((first second : ℕ) (a b : ℤ) → first < second → second < node.count
+       → key layout node bytes first ≡ Some a → key layout node bytes second ≡ Some b → a <ℤ b)
+
+-- A scan reads the same rowids on a leaf.
+abbrev pub AreRowids : Layout → Node → List ℕ → Type 0
+AreRowids layout node bytes =
+    (index : ℕ) (cell : Cell) → index < node.count → item layout node bytes index ≡ Entry cell
+    → key layout node bytes index ≡ Some cell.rowid
+
+-- On any other page, each rowid is at least as large as all those under the child before it, and smaller than all those
+-- under the child after it.
+abbrev pub Divides : (rows : ℕ → Rows) → Layout → Node → List ℕ → Type 0
+Divides rows layout node bytes =
+    (index : ℕ) (at : ℤ) → index < node.count → key layout node bytes index ≡ Some at
+    → Each (λ rowid _. rowid ≤ℤ at) (rows (child layout node bytes index))
+      × Each (λ rowid _. at <ℤ rowid) (rows (child layout node bytes (index + 1)))
+
+-- Whether the tree of a table is in order, from a page on.
+abbrev pub IsInOrder : (levels : ℕ) → Layout → (disk : ℕ → List ℕ) → (number : ℕ) → Type 0
+IsInOrder zero _ _ _ = ⊤
+IsInOrder (suc levels) layout disk number =
+    (it : Node) → node layout number (disk number) ≡ Some it
+    → Ascends layout it (disk number)
+      × (it.is_leaf ≡ true → AreRowids layout it (disk number))
+      × (it.is_leaf ≡ false →
+          Divides (tree levels layout disk false false) layout it (disk number)
+          × ((index : ℕ) → index ≤ it.count → IsInOrder levels layout disk (child layout it (disk number) index)))
+
+-- A table as SQLite makes it: no page is damaged, and all are in order.
+abbrev pub IsTable : Layout → (disk : ℕ → List ℕ) → (root : ℕ) → Type 0
+IsTable layout disk root = IsWhole (whole_tree layout disk false root) × IsInOrder most_levels layout disk root
+
+-- ---- A search
+
+-- The rows from the first one on that doesn't come before a place.
+abbrev pub from_place : (is_before : ℤ → List ℕ → Bool) → Rows → Rows
+from_place _ whole = whole
+from_place _ damaged = damaged
+from_place is_before (row rowid bytes rest) =
+    cond (is_before rowid bytes) (from_place is_before rest) (row rowid bytes rest)
+
+abbrev pub is_below : (rowid : ℤ) → ℤ → List ℕ → Bool
+is_below rowid other _ = ltb_ℤ other rowid
+
+abbrev pub StartsWith : (rowid : ℤ) → Rows → Type 0
+StartsWith _ whole = ⊥
+StartsWith _ damaged = ⊥
+StartsWith rowid (row first _ _) = first ≡ rowid
+
+-- What a search for a rowid says about the rows of a table, and what is then left of them.
+abbrev pub Seeks : (rowid : ℤ) (rows : Rows) → Step → (rest : Rows) → Type 0
+Seeks rowid rows (Row found) rest =
+    (found ≡ rowid) × (from_place (is_below rowid) rows ≡ rest) × StartsWith rowid rest
+Seeks rowid rows End rest = (from_place (is_below rowid) rows ≡ rest) × Each (λ later _. rowid <ℤ later) rest
+Seeks _ _ Damaged _ = ⊥
+Seeks _ _ Failed _ = ⊤
+
+-- The record of the row with this rowid
+abbrev pub record_at : (rowid : ℤ) → Rows → Option (List ℕ)
+record_at _ whole = None
+record_at _ damaged = None
+record_at rowid (row first bytes rest) = cond (eqb_ℤ first rowid) (Some bytes) (record_at rowid rest)
+
+abbrev pub Finds : (rowid : ℤ) (rows : Rows) → Step → (bytes : List ℕ) → Type 0
+Finds rowid rows (Row found) bytes = (found ≡ rowid) × (record_at rowid rows ≡ Some bytes)
+Finds rowid rows End _ = record_at rowid rows ≡ None
+Finds _ _ Damaged _ = ⊥
+Finds _ _ Failed _ = ⊤
+
+-- ---- On the way to a rowid
+
+-- The place of a rowid on a page, and whether a cell there has it.
+abbrev pub IsPlace : Layout → Node → List ℕ → (rowid : ℤ) → Option (ℕ × Bool) → Type 0
+IsPlace _ _ _ _ None = ⊥
+IsPlace layout node bytes rowid (Some (index, is_equal)) =
+    ((before : ℕ) (at : ℤ) → before < index → key layout node bytes before ≡ Some at → at <ℤ rowid)
+    × ((after : ℕ) (at : ℤ) → index < after → after < node.count → key layout node bytes after ≡ Some at → rowid <ℤ at)
+    × cond is_equal ((index < node.count) × (key layout node bytes index ≡ Some rowid))
+        ((at : ℤ) → index < node.count → key layout node bytes index ≡ Some at → rowid <ℤ at)
+
+-- A search that has to go down to this page: before what is left at the places, the rows under it are the only ones that
+-- matter. All that is left at the places comes behind the rowid.
+abbrev pub IsAbove :
+    (rowid : ℤ) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → List Place → (is_root : Bool) (number : ℕ) → Type 0
+IsAbove rowid layout disk rows places is_root number =
+    (from_place (is_below rowid) rows
+      ≡ from_place (is_below rowid)
+          (before (tree (20 - length places) layout disk false is_root number) (pending 20 layout disk false places whole)))
+    × IsWhole (before (tree (20 - length places) layout disk false is_root number) (pending 20 layout disk false places whole))
+    × Each (λ later _. rowid <ℤ later) (pending 20 layout disk false places whole)
+    × IsInOrder (20 - length places) layout disk number
+
+-- A search that has come to the start of the last place's page.
+abbrev pub IsAt : (rowid : ℤ) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → List Place → Type 0
+IsAt rowid layout disk rows places =
+    (init : List Place) × (number : ℕ) × (places ≡ init ++ [ record { number = number; next = 0 } ])
+    × (from_place (is_below rowid) rows ≡ from_place (is_below rowid) (pending 20 layout disk false places whole))
+    × IsWhole (pending 20 layout disk false places whole)
+    × Each (λ later _. rowid <ℤ later) (pending 20 layout disk false init whole)
+    × IsInOrder (20 - length init) layout disk number
+    × ((it : Node) → node layout number (disk number) ≡ Some it → it.is_index ≡ false)
+
+abbrev pub Narrows :
+    (rowid : ℤ) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → Result ℕ Step → List Place → Type 0
+Narrows rowid layout disk rows (Ok child) places = IsAbove rowid layout disk rows places false child
+Narrows rowid layout disk rows (Err end) places = Seeks rowid rows end (pending 20 layout disk false places whole)
+
+-- ---- A search in an index
+
+-- The entries of an index are sorted for a key if each can be compared with it, and none stands lower than the one before
+-- it. `order` says how an entry stands to the key.
+abbrev pub AreSorted : (order : List ℕ → Option Ordering) → (least : Ordering) → Rows → Type 0
+AreSorted _ _ whole = ⊤
+AreSorted _ _ damaged = ⊥
+AreSorted order least (row _ entry rest) =
+    elim (order entry) [
+      | None ↦ ⊥
+      | Some it ↦ (rank least ≤ rank it) × AreSorted order it rest
+    ]
+
+abbrev pub lowest : Ordering
+lowest = Less
+
+abbrev pub is_lower : (order : List ℕ → Option Ordering) → ℤ → List ℕ → Bool
+is_lower order _ entry = is_lt (order entry)
+
+-- What a search for a key says about the entries, and what is then left of them.
+abbrev pub Reaches : (order : List ℕ → Option Ordering) (rows : Rows) → Option Step → (rest : Rows) → Type 0
+Reaches order rows None rest = from_place (is_lower order) rows ≡ rest
+Reaches _ _ (Some Failed) _ = ⊤
+Reaches _ _ (Some Damaged) _ = ⊥
+Reaches _ _ (Some End) _ = ⊥
+Reaches _ _ (Some (Row _)) _ = ⊥
+
+-- ---- On the way to a key
+
+-- An entry of a page, counted without the children.
+abbrev pub entry_at : Layout → (disk : ℕ → List ℕ) → Node → (bytes : List ℕ) → (index : ℕ) → Option (List ℕ)
+entry_at layout disk node bytes index =
+    elim (item layout node bytes (cond node.is_leaf index (2 * index + 1))) [
+      | Lost ↦ None
+      | Child _ ↦ None
+      | Entry cell ↦ record_of layout disk bytes cell
+    ]
+
+-- Whether it is right that an entry is lower than the key, or that it is damaged.
+abbrev pub Stands : (order : List ℕ → Option Ordering) → (entry : Option (List ℕ)) → Result Bool Step → Type 0
+Stands order entry (Ok answer) =
+    (bytes : List ℕ) → entry ≡ Some bytes → (order bytes ≢ None) × (is_lt (order bytes) ≡ answer)
+Stands order entry (Err Damaged) = (bytes : List ℕ) → entry ≡ Some bytes → order bytes ≡ None
+Stands _ _ (Err Failed) = ⊤
+Stands _ _ (Err End) = ⊥
+Stands _ _ (Err (Row _)) = ⊥
+
+-- The place of a key on a page: the entry before it is lower, and the one there isn't.
+abbrev pub IsKeyPlace :
+    (order : List ℕ → Option Ordering) → Layout → (disk : ℕ → List ℕ) → Node → (bytes : List ℕ) → Result ℕ Step → Type 0
+IsKeyPlace order layout disk node bytes (Ok index) =
+    ((before : ℕ) → before + 1 ≡ index → Stands order (entry_at layout disk node bytes before) (Ok true))
+    × (index < node.count → Stands order (entry_at layout disk node bytes index) (Ok false))
+IsKeyPlace order layout disk node bytes (Err Damaged) =
+    (index : ℕ) × (index < node.count) × Stands order (entry_at layout disk node bytes index) (Err Damaged)
+IsKeyPlace _ _ _ _ _ (Err Failed) = ⊤
+IsKeyPlace _ _ _ _ _ (Err End) = ⊥
+IsKeyPlace _ _ _ _ _ (Err (Row _)) = ⊥
+
+abbrev pub AreNotLower : (order : List ℕ → Option Ordering) → Rows → Type 0
+AreNotLower order = Each (λ _ entry. is_lt (order entry) ≡ false)
+
+-- A search that has to go down to this page: before what is left at the places, the entries under it are the only ones that
+-- matter. No entry left at the places is lower than the key.
+abbrev pub IsAboveKey :
+    (order : List ℕ → Option Ordering) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → List Place → (is_root : Bool)
+    → (number : ℕ) → Type 0
+IsAboveKey order layout disk rows places is_root number =
+    (from_place (is_lower order) rows
+      ≡ from_place (is_lower order)
+          (before (tree (20 - length places) layout disk true is_root number) (pending 20 layout disk true places whole)))
+    × AreSorted order Less
+        (before (tree (20 - length places) layout disk true is_root number) (pending 20 layout disk true places whole))
+    × AreNotLower order (pending 20 layout disk true places whole)
+
+-- A search that has come to the start of the last place's page.
+abbrev pub IsAtKey :
+    (order : List ℕ → Option Ordering) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → List Place → Type 0
+IsAtKey order layout disk rows places =
+    (init : List Place) × (number : ℕ) × (places ≡ init ++ [ record { number = number; next = 0 } ])
+    × (from_place (is_lower order) rows ≡ from_place (is_lower order) (pending 20 layout disk true places whole))
+    × AreSorted order Less (pending 20 layout disk true places whole)
+    × AreNotLower order (pending 20 layout disk true init whole)
+    × ((it : Node) → node layout number (disk number) ≡ Some it → it.is_index ≡ true)
+
+abbrev pub NarrowsKey :
+    (order : List ℕ → Option Ordering) → Layout → (disk : ℕ → List ℕ) → (rows : Rows) → Result (Option ℕ) Step → List Place
+    → Type 0
+NarrowsKey order layout disk rows (Ok (Some child)) places = IsAboveKey order layout disk rows places false child
+NarrowsKey order layout disk rows (Ok None) places =
+    from_place (is_lower order) rows ≡ pending 20 layout disk true places whole
+NarrowsKey _ _ _ _ (Err Failed) _ = ⊤
+NarrowsKey _ _ _ _ (Err Damaged) _ = ⊥
+NarrowsKey _ _ _ _ (Err End) _ = ⊥
+NarrowsKey _ _ _ _ (Err (Row _)) _ = ⊥
+
 -- ---- That a scan ends
 
--- More than twice the most cells that a page can have.
+-- More than the most items that a page can have.
 abbrev pub width : ℕ
 width = 2 ^ 15
 

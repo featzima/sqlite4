@@ -1,0 +1,67 @@
+//! Integers and doubles, compared exactly. A double is given by its bits, and none of them is a NaN.
+
+use std::cmp::Ordering;
+
+ghost { from Rattle.core.specs.Traits.Cmp use int_cmp, nat_cmp };
+
+#[inline]
+pub fn compare_reals(left: u64, right: u64) -> Ordering
+    ensures { result ≡ int_cmp (specs.real_steps left) (specs.real_steps right) }
+{
+    in_order(left).cmp(&in_order(right))
+}
+
+/// Of two doubles, the larger one gets the larger number.
+#[inline]
+fn in_order(bits: u64) -> i64
+    ensures { result ≡ specs.in_order bits }
+{
+    if bits < 1 << 63 { bits as i64 } else { -((bits - (1 << 63)) as i64) }
+}
+
+pub fn compare_with_real(integer: i64, real: u64) -> Ordering
+    ensures { result ≡ int_cmp (specs.integer_steps integer) (specs.real_steps real) }
+{
+    let size = integer.unsigned_abs();
+    if real < 1 << 63 {
+        if integer < 0 { Ordering::Less } else { compare_sizes(size, real) }
+    } else {
+        let real = real - (1 << 63);
+        if integer < 0 {
+            compare_sizes(size, real).reverse()
+        } else if size == 0 && real == 0 {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        }
+    }
+}
+
+/// An integer and a double that both have no sign.
+fn compare_sizes(integer: u64, real: u64) -> Ordering
+    requires { real < 2 ^ 63 }
+    ensures { result ≡ nat_cmp (integer * 2 ^ 1074) (specs.steps real) }
+{
+    let exponent = real >> 52;
+    if exponent < 1023 {
+        // It is below 1.
+        return if integer > 0 {
+            Ordering::Greater
+        } else if real > 0 {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        };
+    }
+    if exponent > 1086 {
+        // It is at least 2 ^ 64.
+        return Ordering::Less;
+    }
+    let digits = (1 << 52) + real % (1 << 52);
+    if exponent >= 1075 {
+        return integer.cmp(&(digits << (exponent - 1075)));
+    }
+    let places = 1075 - exponent;
+    let whole = digits >> places;
+    if integer == whole && digits % (1 << places) > 0 { Ordering::Less } else { integer.cmp(&whole) }
+}

@@ -9,20 +9,25 @@
 
 use batch::{Batch, Ending};
 use database::path::{self, Closed};
-use database::{Problem, Refused, Scan};
+use database::{Cursor, Problem, Refused, Step};
+use keys::{Collation, Key, Order};
 use rowcodec::{Value, Values};
-use sql_parse::table::{self, Affinity, Column, Generated, Written};
+use sql_parse::index::{self, Index};
+use sql_parse::is_same;
+use sql_parse::table::{self, Affinity, Column, Generated, Table, Written};
 use std::fs::File;
 
 /// A database file that is open.
 pub type Database = database::Database<File>;
 
 ghost { from Rattle.batch.specs use Ends, Has, values_of };
-ghost { from Rattle.batch.types use Full };
+ghost { from Rattle.btree.specs use Seeks };
+ghost { from Rattle.btree.types use Step };
 ghost { from Rattle.bytes.specs use splice };
 ghost { from Rattle.core.specs.Numbers.F64 use from_bits, to_bits };
-ghost { from Rattle.database.specs use left_in, rows_in };
+ghost { from Rattle.database.specs use IsGoodTable, IsSorted, Trusts, entries_in, rows_in };
 ghost { from Rattle.database.types use Row as TableRow };
+ghost { from Rattle.keys.specs use order_for, wanted };
 ghost { from Rattle.rowcodec.specs use decode, encode };
 ghost { from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value };
 ghost { from Rattle.std.specs.System.Fs.Clauses use MayGoOn, OpenFile };
@@ -261,59 +266,206 @@ pub fn database_number(database: &mut Database, which: u32) -> i64 {
 
 // ---- The rows of a table
 
-/// Goes through a table, and has some of its rows.
+/// Goes through a table, or through the rows that an index finds, and has some of them.
 #[derive(Drop)]
 pub struct Rows {
-    scan: Scan,
+    cursor: Cursor,
     columns: usize,
+    /// How the index sorts the columns that a search compares
+    orders: Vec<Order>,
+    /// The record with the values that it looks for
+    key: Vec<u8>,
+    /// The record of a row
+    record: Vec<u8>,
     batch: Batch,
-    /// How the last reading ended. Nothing follows any other end than a full batch.
+    /// How the last call ended. Nothing follows any other end than a full batch.
     last: Ending,
+}
+
+fn begin(cursor: Cursor, columns: usize, orders: Vec<Order>, last: Ending) -> Box<Rows>
+    ensures given { (result.cursor ≡ cursor) × (result.columns ≡ columns) × (result.orders ≡ orders) × (result.last ≡ last) }
+    ensures empty { Has result.batch [] }
+{
+    Box::new(Rows { cursor, columns, orders, key: Vec::new(), record: Vec::new(), batch: Batch::new(), last })
 }
 
 /// Starts to read the first `columns` of each row of the table with this root.
 #[partial]
 #[never_panics]
 pub fn rows_new(database: &Database, root: u32, columns: usize) -> Box<Rows>
-    ensures fresh { (result.columns ≡ columns) × (result.last ≡ Full) × Has result.batch [] }
+    ensures fresh { (result.columns ≡ columns) × (result.last ≡ specs.full) × Has result.batch [] }
     ensures rows {
-        (content : List ℕ) → Fits database.now.pager.reader.file content → left_in content result.scan ≡ rows_in content root
+        (content : List ℕ) → Fits database.now.pager.reader.file content
+        → (specs.left content result ≡ rows_in content root) × (specs.all content [] result ≡ rows_in content root)
+    }
+    ensures table {
+        (content : List ℕ) → Fits database.now.pager.reader.file content → IsGoodTable content root
+        → specs.IsInTable content result
     }
 {
-    Box::new(Rows { scan: database.table(root), columns, batch: Batch::new(), last: Ending::Full })
+    begin(Cursor::From(database.table(root)), columns, Vec::new(), Ending::Full)
+}
+
+/// The same for the entries of an index. These are the rows of a table without rowids.
+#[partial]
+#[never_panics]
+pub fn rows_entries(database: &Database, root: u32, columns: usize) -> Box<Rows>
+    ensures fresh { (result.columns ≡ columns) × (result.last ≡ specs.full) × Has result.batch [] }
+    ensures rows {
+        (content : List ℕ) → Fits database.now.pager.reader.file content → specs.left content result ≡ entries_in content root
+    }
+{
+    begin(Cursor::From(database.index(root)), columns, Vec::new(), Ending::Full)
+}
+
+/// Gets ready to search the index with this root for the rows of a table, or for its own entries if the table is 0. Each
+/// byte of `orders` says how the index sorts a column: twice the collation, and 1 more if that is descending. None if there
+/// is no such order.
+#[partial]
+#[never_panics]
+pub fn rows_found(database: &Database, index: u32, table: u32, columns: usize, orders: &[u8]) -> Option<Box<Rows>>
+    ensures fresh {
+        elim result [ None ↦ ⊤ | Some it ↦ (it.columns ≡ columns) × (it.last ≡ specs.ended) × Has it.batch [] ]
+    }
+    ensures orders { specs.orders_of orders.now ≡ elim result [ None ↦ None | Some it ↦ Some it.orders ] }
+    ensures rows {
+        elim result [
+          | None ↦ ⊤
+          | Some it ↦
+            (content : List ℕ) → Fits database.now.pager.reader.file content → specs.LooksIn content it.cursor index table
+        ]
+    }
+{
+    let orders = orders_of(orders)?;
+    let index = database.index(index);
+    let cursor = if table == 0 {
+        Cursor::Entries(index)
+    } else {
+        Cursor::Through(index, database.table(table), Vec::new())
+    };
+    Some(begin(cursor, columns, orders, Ending::End))
+}
+
+fn orders_of(orders: &[u8]) -> Option<Vec<Order>>
+    ensures { result ≡ specs.orders_of orders.now }
+{
+    let mut found = Vec::new();
+    for &order in orders {
+        let collation = match order / 2 {
+            0 => Collation::Binary,
+            1 => Collation::NoCase,
+            2 => Collation::RTrim,
+            _ => return None,
+        };
+        found.push(Order { collation, is_descending: order % 2 == 1 });
+    }
+    Some(found)
 }
 
 pub fn rows_free(_rows: Option<Box<Rows>>) {}
+
+/// By the numbers that SQLite has for these.
+fn status(ending: Ending) -> u32
+    ensures { result ≡ specs.status ending }
+{
+    match ending {
+        Ending::Full => 100,
+        Ending::End => 101,
+        Ending::Damaged => 11,
+        Ending::Failed => 10,
+    }
+}
+
+/// Goes to the row with this rowid, from which on the next rows follow. It says whether the table has it. If not, the rows
+/// behind that place follow.
+#[partial]
+#[never_panics]
+pub fn rows_from(rows: &mut Rows, database: &mut Database, rowid: i64) -> u32
+    ensures same { specs.IsForSame rows.old rows.new × (rows.new.key ≡ rows.old.key) }
+    ensures empty { Has rows.new.batch [] }
+    ensures earlier {
+        (content : List ℕ) → Fits database.new.pager.reader.file content → Fits database.old.pager.reader.file content
+    }
+    ensures rows {
+        (step : Step) × (result ≡ specs.answer step) × (rows.new.last ≡ specs.ending step)
+        × ((content : List ℕ) → Fits database.new.pager.reader.file content → specs.IsInTable content rows.old
+           → Seeks rowid (specs.all content [] rows.old) step (specs.left content rows.new))
+    }
+{
+    rows.batch.clear();
+    let step = match &mut rows.cursor {
+        Cursor::From(scan) => database.seek(scan, rowid),
+        _ => Step::Failed,
+    };
+    let (last, found) = match step {
+        Step::Row(_) => (Ending::Full, 100),
+        Step::End => (Ending::Full, 101),
+        Step::Damaged => (Ending::Damaged, 11),
+        Step::Failed => (Ending::Failed, 10),
+    };
+    rows.last = last;
+    found
+}
+
+/// Goes to the rows whose entries in the index start with the values of this record. 21 if it is none, or if it has more
+/// columns than there are orders.
+#[partial]
+#[never_panics]
+pub fn rows_equal(rows: &mut Rows, database: &mut Database, key: &[u8]) -> u32
+    ensures same { specs.IsForSame rows.old rows.new × (rows.new.key ≡ key.now) }
+    ensures empty { Has rows.new.batch [] }
+    ensures earlier {
+        (content : List ℕ) → Fits database.new.pager.reader.file content → Fits database.old.pager.reader.file content
+    }
+    ensures answer { result ≡ specs.answer_for (wanted key.now rows.old.orders) rows.new.last }
+    // Without a row, the next call of rows_read says so. This one never does, since that could hide a damaged index.
+    ensures unended { rows.new.last ≢ specs.ended }
+    ensures rows {
+        (content : List ℕ) → Fits database.new.pager.reader.file content
+        → IsSorted content (order_for key.now rows.old.orders) rows.old.cursor
+        → specs.HasAll rows.new.last (specs.left content rows.new) (specs.all content key.now rows.old)
+    }
+{
+    rows.batch.clear();
+    rows.key.clear();
+    rows.key.extend_from_slice(key);
+    let Some(key) = Key::new(&rows.key, &rows.orders) else {
+        rows.last = Ending::Failed;
+        return 21;
+    };
+    rows.last = match database.search(&mut rows.cursor, &key, &mut rows.record) {
+        None => Ending::Full,
+        Some(Step::Damaged) => Ending::Damaged,
+        Some(_) => Ending::Failed,
+    };
+    status(rows.last)
+}
 
 /// Replaces the rows by the next ones, until they take `enough` bytes, and says how that ended.
 #[partial]
 #[never_panics]
 pub fn rows_read(rows: &mut Rows, database: &mut Database, enough: usize) -> u32
     ensures status { result ≡ specs.status rows.new.last }
-    ensures columns { rows.new.columns ≡ rows.old.columns }
+    ensures same { specs.IsForSame rows.old rows.new × (rows.new.key ≡ rows.old.key) }
     ensures earlier {
         (content : List ℕ) → Fits database.new.pager.reader.file content → Fits database.old.pager.reader.file content
     }
     ensures rows {
-        rows.old.last ≡ Full →
+        rows.old.last ≡ specs.full →
           (added : List TableRow) × (values : List Value)
           × (values_of rows.old.columns added ≡ Some values) × Has rows.new.batch values
-          × ((content : List ℕ) → Fits database.new.pager.reader.file content
-             → Ends rows.old.columns rows.new.last (left_in content rows.old.scan) added (left_in content rows.new.scan))
+          × ((content : List ℕ) → Fits database.new.pager.reader.file content → Trusts content rows.old.cursor
+             → Ends rows.old.columns rows.new.last (specs.left content rows.old) added (specs.left content rows.new))
     }
-    ensures ended { rows.old.last ≢ Full → (rows.new.last ≡ rows.old.last) × Has rows.new.batch [] }
+    ensures ended { rows.old.last ≢ specs.full → (rows.new.last ≡ rows.old.last) × Has rows.new.batch [] }
 {
     if let Ending::Full = rows.last {
-        rows.last = rows.batch.read(database, &mut rows.scan, rows.columns, enough);
+        let key = Key::of(&rows.key, &rows.orders);
+        rows.last = rows.batch.read(database, &mut rows.cursor, &key, rows.columns, enough, &mut rows.record);
     } else {
         rows.batch.clear();
     }
-    match rows.last {
-        Ending::Full => 100,
-        Ending::End => 101,
-        Ending::Damaged => 11,
-        Ending::Failed => 10,
-    }
+    status(rows.last)
 }
 
 /// Two numbers for each value. specs/Lib.antt of the crate `batch` says what they mean.
@@ -332,11 +484,13 @@ pub fn rows_bytes(rows: &Rows) -> &[u8]
 
 // ---- The columns of a table
 
-/// What a CREATE TABLE says, as values in the form of a table's rows.
+/// What a CREATE TABLE says, as values in the form of a table's rows, and what is known of the table's indexes.
 #[derive(Drop)]
 pub struct Columns {
+    table: Table,
     options: u32,
     batch: Batch,
+    indexes: Vec<i64>,
 }
 
 /// Reads the CREATE TABLE of a table, or gives None if the text is something else.
@@ -352,8 +506,14 @@ pub fn columns_new(sql: &[u8]) -> Option<Box<Columns>> {
         add_column(&mut batch, &table.columns[place], place == rowid);
         place += 1;
     }
+    let mut indexes = Vec::new();
+    let mut place = 0;
+    while place < table.indexes.len() {
+        add_index(&mut indexes, &table.indexes[place]);
+        place += 1;
+    }
     let options = (if table.has_rowids { 0 } else { 1 }) + (if table.is_strict { 2 } else { 0 });
-    Some(Box::new(Columns { options, batch }))
+    Some(Box::new(Columns { table, options, batch, indexes }))
 }
 
 /// Adds the six values that stand for a column.
@@ -374,7 +534,7 @@ fn add_column(batch: &mut Batch, column: &Column, is_rowid: bool) {
         Generated::Stored => 8,
     };
     let marks = (if column.is_required { 1 } else { 0 }) + (if is_rowid { 2 } else { 0 }) + (if column.is_key { 16 } else { 0 });
-    batch.add(Value::Integer(marks + generated));
+    batch.add(Value::Integer(marks + generated + 32 * collation(&column.collation) as i64));
     batch.add(Value::Integer(match column.default.kind {
         Written::Null => 0,
         Written::Number => 1,
@@ -383,6 +543,34 @@ fn add_column(batch: &mut Batch, column: &Column, is_rowid: bool) {
         Written::Other => 4,
     }));
     batch.add(Value::Text(&column.default.text));
+}
+
+/// Adds the numbers that stand for an index: how many columns it sorts by, and then those.
+fn add_index(numbers: &mut Vec<i64>, index: &Index) {
+    let count = (index.parts.len() as u64).wrapping_mul(2).wrapping_add(if index.is_primary { 1 } else { 0 });
+    numbers.push(count.cast_signed());
+    let mut place = 0;
+    while place < index.parts.len() {
+        let part = &index.parts[place];
+        let order = 2 * collation(&part.collation) as u64 + (if part.is_descending { 1 } else { 0 });
+        numbers.push((part.column as u64).wrapping_mul(8).wrapping_add(order).cast_signed());
+        place += 1;
+    }
+}
+
+/// The number of the collation with this name, or 3 if it isn't one of SQLite's own.
+fn collation(name: &[u8]) -> u8
+    ensures { result < 4 }
+{
+    if is_same(name, b"binary") {
+        0
+    } else if is_same(name, b"nocase") {
+        1
+    } else if is_same(name, b"rtrim") {
+        2
+    } else {
+        3
+    }
 }
 
 pub fn columns_free(_columns: Option<Box<Columns>>) {}
@@ -405,4 +593,23 @@ pub fn columns_bytes(columns: &Columns) -> &[u8]
     ensures { result.now ≡ columns.now.batch.bytes }
 {
     &columns.batch.bytes
+}
+
+/// Reads a CREATE INDEX of the table, and adds it to those that are known. `false` if it can't find rows by the values of
+/// columns.
+pub fn columns_add_index(columns: &mut Columns, sql: &[u8]) -> bool {
+    match index::read(sql, &columns.table.columns) {
+        Some(index) => {
+            add_index(&mut columns.indexes, &index);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The numbers of all indexes. First come those that SQLite makes for the constraints of the table.
+pub fn columns_indexes(columns: &Columns) -> &[i64]
+    ensures { result.now ≡ columns.now.indexes }
+{
+    &columns.indexes
 }

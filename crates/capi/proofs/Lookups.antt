@@ -1,0 +1,151 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Lookups ⦃this_target : ThisTarget⦄ where
+
+-- What the calls say that look up rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌≤◌
+from Rattle.batch.types use Ending
+from Rattle.btree.specs use AreSorted, IsTable, Rows as TableRows, lowest
+from Rattle.btree.types use Damaged, End, Failed, Row as AtRow, Step, scan-Scan as Scan
+from Rattle.capi.crate.needs use
+    orders_of-loop-order-preserved-goal, orders_of-returns-goal, rows_equal-returns-clause-rows-goal,
+    rows_found-returns-clause-rows-goal, rows_new-returns-clause-table-goal
+from Rattle.capi.specs use HasAll, IsInTable, LooksIn, all, behind, collation_of, failed, full, left, orders_of
+from Rattle.capi.types use Rows
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.database.specs use
+    HasFound, IsAlike, IsGood, IsGoodTable, IsOf, IsSorted, Trusts, entries_in, found_in, layout_of, rows_for, rows_left
+from Rattle.database.specs.Lemmas.Alike use entries_found, entries_sorted, good_of, rows_found as rows_led_to
+from Rattle.database.types use Entries, From, Through, cursor-Cursor as Cursor
+from Rattle.keys.specs use order, order_for, wanted
+from Rattle.keys.types use Collation, Order
+from Rattle.page.types use Layout
+from Rattle.rowcodec.types use Value
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.vfs.specs use Fits
+from RattleGenerated.Prelude use
+    Bool, List, None, Ok, Option, Some, [], cond, eqb, false, inl, inr, refl, true, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Orders
+
+-- The bytes that were read stand for these orders. So does one more byte.
+one_more : (found : List Order) (first : ℕ) (rest : List ℕ) (collation : Collation) → collation_of (first / 2) ≡ Some collation
+    → behind found (orders_of (first ∷ rest))
+      ≡ behind (found ++ [ record { collation = collation; is_descending = eqb (first % 2) 1 } ]) (orders_of rest)
+one_more found first rest collation is =
+    let last : Order = record { collation = collation; is_descending = eqb (first % 2) 1 } in
+    rw is (then (orders_of rest) last)
+  where
+    then : (others : Option (List Order)) (last : Order)
+        → behind found (elim others [ None ↦ None | Some them ↦ Some (last ∷ them) ]) ≡ behind (found ++ [ last ]) others
+    then None last = refl
+    then (Some them) last = ap Some (sym (append_assoc found [ last ] them))
+
+pub orders_of-loop-order-preserved {𝓁} : orders_of-loop-order-preserved-goal {𝓁}
+orders_of-loop-order-preserved known =
+    let found = known.loop-order.found in
+    let first = known.in-Some.field-0.now in
+    let rest : List ℕ = known.borrow-next.new in
+    let collation = known.match-order.collation in
+    let taken : known.loop-order.order-iterator ≡ first ∷ rest = grind (auto, known.next.ensures.value, known.in-Some.is) in
+    let is : collation_of (first / 2) ≡ Some collation =
+        elim known.match-order.branch [
+          | inl way ↦ rw (way.in_0.is, way.collation-is) refl
+          | inr (inl way) ↦ rw (way.in_1.is, way.collation-is) refl
+          | inr (inr way) ↦ rw (way.in_2.is, way.collation-is) refl
+        ] in
+    known.loop-order.invariant ∙ ap (λ it. behind found (orders_of it)) taken ∙ one_more found first rest collation is
+      ∙ ap (λ it. behind it (orders_of rest)) (sym known.push.ensures.value)
+
+pub orders_of-returns {𝓁} : orders_of-returns-goal {𝓁}
+orders_of-returns known =
+    let found = known.loop-order.found in
+    let empty : known.loop-order.order-iterator ≡ [] = grind (auto, known.next.ensures.value, known.in-None.is) in
+    sym (known.loop-order.invariant ∙ ap (λ it. behind found (orders_of it)) empty ∙ ap Some (append-nil found))
+
+-- ---- Rows of a table, or that an index finds
+
+pub rows_new-returns-clause-table {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄ → rows_new-returns-clause-table-goal {𝓁}
+rows_new-returns-clause-table generics known content fits good =
+    rw known.begin.ensures.given.0
+      (good_of content known.args.database.now.pager.layout known.args.root known.table.result
+        (known.ranges.database-invariant.is content fits) known.table.ensures.own good)
+
+looks_for_entries : (content : List ℕ) (layout : Layout) (index table : ℕ) (scan : Scan) → layout_of content ≡ Ok layout
+    → IsOf layout true index scan → table ≡ 0 → LooksIn content (Entries scan) index table
+looks_for_entries content layout index table scan is_layout own none =
+    (λ order. entries_found content layout index scan is_layout own order ∙ ap (found_in content order index) (sym none),
+     entries_sorted content layout index scan is_layout own, λ _. tt)
+
+looks_for_rows : (content : List ℕ) (layout : Layout) (index table : ℕ) (scan other : Scan) (entry : List ℕ)
+    → layout_of content ≡ Ok layout → IsOf layout true index scan → IsOf layout false table other → eqb table 0 ≡ false
+    → LooksIn content (Through scan other entry) index table
+looks_for_rows content layout index table scan other entry is_layout own is_table some =
+    (rows_led_to content layout index table scan other entry is_layout own is_table some,
+     entries_sorted content layout index scan is_layout own,
+     λ given.
+       elim given [
+         | inl none ↦ absurd (grind only (none, some))
+         | inr good ↦ good_of content layout table other is_layout is_table good
+       ])
+
+pub rows_found-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄ → rows_found-returns-clause-rows-goal {𝓁}
+rows_found-returns-clause-rows generics known content fits =
+    let layout = known.args.database.now.pager.layout in
+    let is_layout : layout_of content ≡ Ok layout = known.ranges.database-invariant.is content fits in
+    let index = known.args.index in
+    let table = known.args.table in
+    let scan = known.index-index.result in
+    elim known.if-table-eq0.branch [
+      | inl way ↦
+        subst (λ it. LooksIn content it index table) (sym (known.begin.ensures.given.0 ∙ way.cursor-is))
+          (looks_for_entries content layout index table scan is_layout known.index-index.ensures.own way.if-table-eq0.is)
+      | inr way ↦
+        subst (λ it. LooksIn content it index table) (sym (known.begin.ensures.given.0 ∙ way.cursor-is))
+          (looks_for_rows content layout index table scan way.table.result way.new.result is_layout known.index-index.ensures.own
+            way.table.ensures.own (grind only (way.if-table-eq0.is)))
+    ]
+
+by_values : (given : List ℕ) (orders : List Order) (values : List Value) → wanted given orders ≡ Some values
+    → order_for given orders ≡ order orders values
+by_values given orders values is = rw is refl
+
+pub rows_equal-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄ → rows_equal-returns-clause-rows-goal {𝓁}
+rows_equal-returns-clause-rows generics known content fits sorted =
+    let key = known.args.key.now in
+    let orders = known.args.rows.old.orders in
+    let it = known.in-Some.field-0 in
+    let before = known.args.rows.old.cursor in
+    let after = known.borrow-search.new in
+    let key_is : known.borrow-extend_from_slice.new ≡ key =
+        grind (auto, known.extend_from_slice.ensures.value, known.clear-2.ensures.empties) in
+    let made : (wanted known.deref.result.now known.deref-2.result.now ≡ Some it.values) × (it.orders ≡ known.deref-2.result) =
+        rw known.in-Some.is at known.new-key.ensures.value in
+    let is_wanted : wanted key orders ≡ Some it.values =
+        ap (λ them. wanted them orders) (sym (known.deref.ensures.value ∙ key_is))
+        ∙ ap (wanted known.deref.result.now) (sym known.deref-2.ensures.value) ∙ made.0 in
+    let same : order it.orders.now it.values ≡ order_for key orders =
+        ap (λ them. order them it.values) (ap (λ them. them.now) made.1 ∙ known.deref-2.ensures.value)
+        ∙ sym (by_values key orders it.values is_wanted) in
+    let has : HasFound known.search.result (rows_left content (order_for key orders) after)
+              (rows_for content (order_for key orders) before) =
+        subst (λ by. HasFound known.search.result (rows_left content by after) (rows_for content by before)) same
+          (known.search.ensures.rows content fits (subst (λ by. IsSorted content by before) (sym same) sorted)) in
+    let last = known.match-search.value in
+    let all_left : HasAll last (rows_left content (order_for key orders) after)
+              (rows_for content (order_for key orders) before) =
+        elim known.match-search.branch [
+          | inl way ↦ rw way.value-is (rw way.in-None-search.is at has)
+          | inr way ↦
+            let has_step = rw way.in-Some-search.is at has in
+            elim way.match-search-in-Some.branch [
+              | inl bad ↦ absurd (rw bad.in-Damaged.is at has_step)
+              | inr one ↦ rw (way.value-is, one.value-is) tt
+            ]
+        ] in
+    subst (λ it. HasAll it.last (left content it) (all content key known.args.rows.old)) (sym known.end-rows)
+      (subst (λ them. HasAll last (rows_left content (order_for them orders) after) (rows_for content (order_for key orders) before))
+        (sym key_is) all_left)

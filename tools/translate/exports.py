@@ -9,7 +9,8 @@ function CRATE::NAME, whose types have to fit:
     a number or a bool     C's type of the same size and sign
     -> &[u8]               a pointer, and one more parameter at the end that gets the size
 
-MIR doesn't say what a reference points to, or whether it is `mut`. So those parts are only as right as the header.
+MIR doesn't say what a reference points to, whether it is `mut`, or how a parameter is called. The crate's source does, so
+the whole prototype also has to be the one that follows from the signature in crates/CRATE/src/lib.rt.
 """
 
 import re
@@ -23,12 +24,12 @@ class Mismatch(Exception):
     pass
 
 
-def prototypes(header):
+def prototypes(header, keep_nullable=False):
     """Each prototype's result, name and parameters. A parameter is its type and its name."""
     text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", header.read_text(), flags=re.S)
     text = re.sub(r"^\s*#.*$", "", text, flags=re.M)
     prefix = header.stem + "_"
-    text = re.sub(rf"\b{prefix.upper()}NULLABLE\b", " ", text)
+    text = re.sub(rf"\b{prefix.upper()}NULLABLE\b", "NULLABLE" if keep_nullable else " ", text)
     for result, name, words in re.findall(rf"\b{prefix.upper()}API\s+([^();]*?)\b{prefix}(\w+)\(([^)]*)\)\s*;", text):
         parameters = []
         for word in words.split(","):
@@ -36,6 +37,56 @@ def prototypes(header):
                 kind, own = re.fullmatch(r"\s*(.*?)(\w+)\s*", word, flags=re.S).groups()
                 parameters.append((" ".join(kind.split()), own))
         yield " ".join(result.split()), prefix + name, name, parameters
+
+
+def spelled(prototype):
+    """A prototype's result and parameters, all in the same spelling. Only here it counts whether a pointer may be NULL."""
+    return [" ".join(re.sub(r"\*", " * ", word).split()) for word in prototype]
+
+
+def expected(name, prefix, words, result):
+    """The prototype that follows from a signature. A `?` at the end stands for any name."""
+    def named(ty):
+        found = {own: c_type for c_type, own in NUMBERS.items() if c_type != "size_t"} | {"usize": "size_t"}
+        return found.get(ty) or prefix + ty.lower()
+
+    def c_type(ty):
+        for form, spelling in ((r"&mut \[(\w+)\]", "{} * NULLABLE"), (r"&\[(\w+)\]", "const {} * NULLABLE"), (r"&mut (\w+)", "{} *"),
+                               (r"&(\w+)", "const {} *"), (r"Option<Box<(\w+)>>", "{} * NULLABLE"), (r"Box<(\w+)>", "{} *"), (r"(\w+)", "{}")):
+            if found := re.fullmatch(form, ty):
+                return spelling.format(named(found[1]))
+        raise Mismatch(f"`{ty}` has no form in C")
+
+    parameters = []
+    for word in filter(None, (word.strip() for word in words.split(","))):
+        own, ty = (part.strip() for part in word.split(":", 1))
+        own = own.removeprefix("_")
+        parameters.append(f"{c_type(ty)} {own}")
+        if ty.endswith("]"):
+            parameters.append(f"size_t {own}_size")
+    gives = c_type(result) if result else "void"
+    if result.endswith("]"):
+        gives = gives.removesuffix(" NULLABLE")
+        parameters.append("size_t * ?")
+    return [gives, *parameters]
+
+
+def check_signatures(header):
+    """Refuses a header whose prototypes aren't those of the crate's functions."""
+    source = re.sub(r"'\w+ ?|<'\w+>|//[^\n]*", "", (header.parent / "src/lib.rt").read_text())
+    prefix = header.stem + "_"
+    functions = {}
+    for name, words, result in re.findall(r"^pub fn (\w+)(?:<>)?\(([^)]*)\)(?: -> ([^\n{]*))?", source, flags=re.M):
+        functions[name] = expected(name, prefix, words.replace("<>", ""), result.replace("<>", "").strip())
+    for result, c_name, name, parameters in prototypes(header, keep_nullable=True):
+        if name not in functions:
+            raise SystemExit(f"{header}: {c_name}: the crate has no such function")
+        said = spelled([result, *(f"{kind} {own}" for kind, own in parameters)])
+        for given, wanted in zip([*said, *[""] * 9], [*functions[name], *[""] * 9]):
+            # A function with only one size may call it just that.
+            alike = (given == "size_t size" and wanted.endswith("_size")) or (wanted.endswith("?") and given.startswith(wanted[:-1]))
+            if given != wanted and not alike:
+                raise SystemExit(f"{header}: {c_name}: it has `{given}`, but the function stands for `{wanted}`")
 
 
 def parts(types, ty, at=0):
@@ -131,6 +182,7 @@ def wrapper(unit, crate, result, c_name, name, parameters):
 
 def wrappers(unit, header):
     """The C text of all wrappers, and of what a thread does at its end."""
+    check_signatures(header)
     crate, found = header.parent.name, []
     for result, c_name, name, parameters in prototypes(header):
         try:

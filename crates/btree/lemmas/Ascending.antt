@@ -1,0 +1,177 @@
+-- The rows of a table in order come with ascending rowids. So each rowid belongs to one row, and leads to its record.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use
+    AreRowids, Ascends, Divides, Each, IsInOrder, IsPlace, IsTable, Rows, before, belongs, damaged, is_page, is_sound,
+    item_before, item_rows, node_rows, page_rows, record_at, record_of, row, tree, whole, whole_tree
+from Rattle.btree.specs.Lemmas.Order use each-before, each-weaker, is_equal, is_other, less_of_le_of_less
+from Rattle.btree.specs.Lemmas.Parts use each_item
+from Rattle.btree.specs.Lemmas.Search use from_there, is_child, leaf_holds, some_key
+from Rattle.page.specs use cell, child, entry, item, items, key, node, pointer
+from Rattle.page.types use Cell, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, eqb, false, pos, refl, true, ℤ, ⊤, ◌&&◌, ◌<ℤ◌, ◌≡◌, ◌≤ℤ◌
+from std.Path use subst
+
+-- Whether each rowid is greater than all before it.
+abbrev pub Ascend : Rows → Type 0
+Ascend whole = ⊤
+Ascend damaged = ⊤
+Ascend (row rowid _ rest) = Each (λ later _. rowid <ℤ later) rest × Ascend rest
+
+ascend-before : (a b : Rows) → Ascend a → Ascend b → Each (λ first _. Each (λ later _. first <ℤ later) b) a
+    → Ascend (before a b)
+ascend-before whole b _ right _ = right
+ascend-before damaged b _ _ _ = tt
+ascend-before (row rowid _ rest) b left right all =
+    (each-before (λ later _. rowid <ℤ later) rest b left.0 all.0, ascend-before rest b left.1 right all.1)
+
+-- ---- A page
+
+mod _ (layout : Layout) (disk : ℕ → List ℕ) (number : ℕ) (it : Node) (rows : ℕ → Rows)
+    (ascends : Ascends layout it (disk number)) where
+  abbrev some : (left index : ℕ) → Rows
+  some = item_rows rows layout disk it (disk number)
+
+  leaf-ascends : it.is_leaf ≡ true → AreRowids layout it (disk number) → (left index : ℕ) → index + left ≤ it.count
+      → Ascend (some left index)
+  leaf-ascends leaf are zero index fits = tt
+  leaf-ascends leaf are (suc left) index fits =
+      let is : item layout it (disk number) index
+              ≡ entry (cell layout it.is_index (disk number) (pointer layout it (disk number) index)) = rw leaf refl in
+      rw is
+          (by_cell (cell layout it.is_index (disk number) (pointer layout it (disk number) index)) is
+              (leaf-ascends leaf are left (index + 1) (omega only fits)))
+    where
+      by_cell : (found : Option Cell) → item layout it (disk number) index ≡ entry found → Ascend (some left (index + 1))
+          → Ascend (item_before rows layout disk (disk number) (entry found) (some left (index + 1)))
+      by_cell None _ _ = tt
+      by_cell (Some at) is rest = by_record (record_of layout disk (disk number) at)
+        where
+          above : Each (λ later _. at.rowid <ℤ later) (some left (index + 1))
+          above = each_item (λ later _. at.rowid <ℤ later) rows layout disk it (disk number) left (index + 1)
+              (λ i from to.
+                  let small : i < it.count = omega only (to, fits) in
+                  leaf_holds at.rowid layout (disk number) it rows (λ later. at.rowid <ℤ later) i leaf are small
+                      (λ later there. ascends.1 index i at.rowid later (omega only from) small
+                          (are index at (omega only fits) is) there))
+          by_record : (found : Option (List ℕ))
+              → Ascend (elim found [ None ↦ damaged | Some payload ↦ row at.rowid payload (some left (index + 1)) ])
+          by_record None = tt
+          by_record (Some payload) = (above, rest)
+
+  mod _ (inner : it.is_leaf ≡ false) (kind : it.is_index ≡ false) (divides : Divides rows layout it (disk number)) where
+    place_of : (index : ℕ) (at : ℤ) → index < it.count → key layout it (disk number) index ≡ Some at
+        → IsPlace layout it (disk number) at (Some (index, true))
+    place_of index at small is =
+        (λ i other early there. ascends.1 i index other at early small there is,
+          λ i other late here there. ascends.1 index i at other late here is there, (small, is))
+
+    -- All that stands behind a cell is greater than its rowid.
+    behind : (index : ℕ) (at : ℤ) → index < it.count → key layout it (disk number) index ≡ Some at → (left : ℕ)
+        → index + 1 + left ≤ it.count + 1 → Each (λ later _. at <ℤ later) (some left (index + 1))
+    behind index at small is left fits =
+        each_item (λ later _. at <ℤ later) rows layout disk it (disk number) left (index + 1)
+            (λ i from to.
+                let cell_before : ℕ = i - 1 in
+                let next : i ≡ cell_before + 1 = omega only from in
+                let there : index ≤ cell_before = omega only from in
+                let low : cell_before < it.count = omega only (to, from, fits) in
+                let other = some_key (key layout it (disk number) cell_before) (ascends.0 cell_before low) in
+                let most = from_there at layout (disk number) it index true (place_of index at small is) cell_before other.0
+                    there low other.1 in
+                rw (is_child at layout (disk number) it i inner kind, next)
+                    (each-weaker (λ later _. other.0 <ℤ later) (λ later _. at <ℤ later)
+                        (λ later _ less. less_of_le_of_less at other.0 later most less)
+                        (rows (child layout it (disk number) (cell_before + 1))) (divides cell_before other.0 low other.1).1))
+
+    inner-ascends : ((index : ℕ) → index ≤ it.count → Ascend (rows (child layout it (disk number) index)))
+        → (left index : ℕ) → index + left ≤ it.count + 1 → Ascend (some left index)
+    inner-ascends under zero index fits = tt
+    inner-ascends under (suc left) index fits =
+        rw (is_child (pos 0) layout (disk number) it index inner kind)
+            (ascend-before (rows (child layout it (disk number) index)) (some left (index + 1)) (under index (omega only fits))
+                (inner-ascends under left (index + 1) (omega only fits)) (apart left fits))
+      where
+        apart : (left : ℕ) → index + suc left ≤ it.count + 1
+            → Each (λ first _. Each (λ later _. first <ℤ later) (some left (index + 1)))
+                (rows (child layout it (disk number) index))
+        apart zero _ = any (rows (child layout it (disk number) index))
+          where
+            any : (all : Rows) → Each (λ _ _. ⊤) all
+            any whole = tt
+            any damaged = tt
+            any (row _ _ rest) = (tt, any rest)
+        apart (suc more) fits =
+            let small : index < it.count = omega only fits in
+            let at = some_key (key layout it (disk number) index) (ascends.0 index small) in
+            each-weaker (λ first _. first ≤ℤ at.0) (λ first _. Each (λ later _. first <ℤ later) (some (suc more) (index + 1)))
+                (λ first _ most.
+                    each-weaker (λ later _. at.0 <ℤ later) (λ later _. first <ℤ later)
+                        (λ later _ less. less_of_le_of_less first at.0 later most less) (some (suc more) (index + 1))
+                        (behind index at.0 small at.1 (suc more) (omega only fits)))
+                (rows (child layout it (disk number) index)) (divides index at.0 small at.1).0
+
+-- ---- A tree
+
+is_of_table : (layout : Layout) (is_root : Bool) (number : ℕ) (it : Node)
+    → (is_page layout number && belongs false is_root number (Some it)) ≡ true → it.is_index ≡ false
+is_of_table layout is_root number it sound = grind_qf only sound
+
+tree-ascends : (levels : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (is_root : Bool) (number : ℕ)
+    → IsInOrder levels layout disk number → Ascend (tree levels layout disk false is_root number)
+tree-ascends zero layout disk is_root number _ = tt
+tree-ascends (suc levels) layout disk is_root number order =
+    by_test (is_sound layout disk false is_root number) refl (λ child order. tree-ascends levels layout disk false child order)
+  where
+    by_test : (test : Bool) → is_sound layout disk false is_root number ≡ test
+        → ((child : ℕ) → IsInOrder levels layout disk child → Ascend (tree levels layout disk false false child))
+        → Ascend (cond test (page_rows (tree levels layout disk false false) layout disk number 0) damaged)
+    by_test false _ _ = tt
+    by_test true sound under = by_node (node layout number (disk number)) refl
+      where
+        by_node : (found : Option Node) → node layout number (disk number) ≡ found
+            → Ascend (node_rows (tree levels layout disk false false) layout disk (disk number) found 0)
+        by_node None _ = tt
+        by_node (Some it) is_node = by_kind it.is_leaf refl
+          where
+            by_kind : (leaf : Bool) → it.is_leaf ≡ leaf
+                → Ascend (item_rows (tree levels layout disk false false) layout disk it (disk number) (items it - 0) 0)
+            by_kind true leaf =
+                let page = order it is_node in
+                leaf-ascends layout disk number it (tree levels layout disk false false) page.0 leaf (page.1 leaf) (items it - 0) 0
+                    (rw leaf omega)
+            by_kind false inner =
+                let page = order it is_node in
+                let kind = is_of_table layout is_root number it
+                    (subst (λ found. (is_page layout number && belongs false is_root number found) ≡ true) is_node sound) in
+                inner-ascends layout disk number it (tree levels layout disk false false) page.0 inner kind (page.2 inner).0
+                    (λ index fits. under (child layout it (disk number) index) ((page.2 inner).1 index fits)) (items it - 0) 0
+                    (rw (inner, kind) omega)
+
+pub table-ascends : (layout : Layout) (disk : ℕ → List ℕ) (root : ℕ) → IsTable layout disk root
+    → Ascend (whole_tree layout disk false root)
+table-ascends layout disk root (_, order) = by_test (eqb layout.count 0 && eqb root 1)
+  where
+    by_test : (test : Bool) → Ascend (cond test whole (tree 20 layout disk false true root))
+    by_test true = tt
+    by_test false = tree-ascends 20 layout disk true root order
+
+-- ---- The record of a row
+
+pub each-with : (Has Also Then : ℤ → List ℕ → Type 0)
+    → ((rowid : ℤ) (bytes : List ℕ) → Has rowid bytes → Also rowid bytes → Then rowid bytes)
+    → (rows : Rows) → Each Has rows → Each Also rows → Each Then rows
+each-with Has Also Then both whole _ _ = tt
+each-with Has Also Then both damaged _ _ = tt
+each-with Has Also Then both (row rowid bytes rest) first second =
+    (both rowid bytes first.0 second.0, each-with Has Also Then both rest first.1 second.1)
+
+pub own_record : (rows : Rows) → Ascend rows → Each (λ rowid bytes. record_at rowid rows ≡ Some bytes) rows
+own_record whole _ = tt
+own_record damaged _ = tt
+own_record (row first bytes rest) ascends =
+    (rw (is_equal first first refl) refl,
+      each-with (λ later _. first <ℤ later) (λ rowid its. record_at rowid rest ≡ Some its)
+          (λ rowid its. record_at rowid (row first bytes rest) ≡ Some its)
+          (λ rowid _ less there. rw (is_other first rowid less) there) rest ascends.0 (own_record rest ascends.1))

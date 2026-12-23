@@ -1,0 +1,124 @@
+-- The items of the page that a search is on: what comes before its place, and what is left from there on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use
+    Each, IsWhole, Rows, before, damaged, from_place, item_before, item_rows, page_rows, pending, record_of, row, tree, whole
+from Rattle.btree.specs.Lemmas.Order use each-before, passed, whole-before
+from Rattle.btree.specs.Lemmas.Pending use before-assoc, pending-last
+from Rattle.btree.types use Place
+from Rattle.page.specs use item, items, node
+from Rattle.page.types use Cell, Child, Entry, Item, Layout, Lost, Node
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, length, refl, true, ℤ, ⊤, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Some items of a page
+
+item_then : (rows : ℕ → Rows) (layout : Layout) (disk : ℕ → List ℕ) (bytes : List ℕ) (first : Item) (all front back : Rows)
+    → all ≡ before front back
+    → item_before rows layout disk bytes first all ≡ before (item_before rows layout disk bytes first front) back
+item_then rows layout disk bytes Lost all front back is = refl
+item_then rows layout disk bytes (Child number) all front back is =
+    ap (before (rows number)) is ∙ sym (before-assoc (rows number) front back)
+item_then rows layout disk bytes (Entry at) all front back is = by_record (record_of layout disk bytes at)
+  where
+    by_record : (found : Option (List ℕ))
+        → elim found [ None ↦ damaged | Some payload ↦ row at.rowid payload all ]
+          ≡ before (elim found [ None ↦ damaged | Some payload ↦ row at.rowid payload front ]) back
+    by_record None = refl
+    by_record (Some payload) = ap (row at.rowid payload) is
+
+pub items_split : (rows : ℕ → Rows) (layout : Layout) (disk : ℕ → List ℕ) (it : Node) (bytes : List ℕ) (a b index : ℕ)
+    → item_rows rows layout disk it bytes (a + b) index
+      ≡ before (item_rows rows layout disk it bytes a index) (item_rows rows layout disk it bytes b (index + a))
+items_split rows layout disk it bytes zero b index =
+    let none : zero + b ≡ b = omega in
+    let here : index + zero ≡ index = omega in
+    rw (none, here) refl
+items_split rows layout disk it bytes (suc a) b index =
+    let more : suc a + b ≡ suc (a + b) = omega in
+    let on : index + suc a ≡ index + 1 + a = omega in
+    rw (more, on)
+        (item_then rows layout disk bytes (item layout it bytes index) (item_rows rows layout disk it bytes (a + b) (index + 1))
+            (item_rows rows layout disk it bytes a (index + 1)) (item_rows rows layout disk it bytes b (index + 1 + a))
+            (items_split rows layout disk it bytes a b (index + 1)))
+
+-- What holds for all rows of an item
+abbrev pub Holds : (Has : ℤ → List ℕ → Type 0) → (rows : ℕ → Rows) → Item → Type 0
+Holds _ _ Lost = ⊤
+Holds Has rows (Child number) = Each Has (rows number)
+Holds Has _ (Entry at) = (payload : List ℕ) → Has at.rowid payload
+
+each_then : (Has : ℤ → List ℕ → Type 0) (rows : ℕ → Rows) (layout : Layout) (disk : ℕ → List ℕ) (bytes : List ℕ)
+    (first : Item) (others : Rows)
+    → Holds Has rows first → Each Has others → Each Has (item_before rows layout disk bytes first others)
+each_then Has rows layout disk bytes Lost others _ _ = tt
+each_then Has rows layout disk bytes (Child number) others first all = each-before Has (rows number) others first all
+each_then Has rows layout disk bytes (Entry at) others first all = by_record (record_of layout disk bytes at)
+  where
+    by_record : (found : Option (List ℕ))
+        → Each Has (elim found [ None ↦ damaged | Some payload ↦ row at.rowid payload others ])
+    by_record None = tt
+    by_record (Some payload) = (first payload, all)
+
+pub each_item : (Has : ℤ → List ℕ → Type 0) (rows : ℕ → Rows) (layout : Layout) (disk : ℕ → List ℕ) (it : Node)
+    (bytes : List ℕ) (left index : ℕ)
+    → ((i : ℕ) → index ≤ i → i < index + left → Holds Has rows (item layout it bytes i))
+    → Each Has (item_rows rows layout disk it bytes left index)
+each_item Has rows layout disk it bytes zero index all = tt
+each_item Has rows layout disk it bytes (suc left) index all =
+    each_then Has rows layout disk bytes (item layout it bytes index) (item_rows rows layout disk it bytes left (index + 1))
+        (all index omega omega)
+        (each_item Has rows layout disk it bytes left (index + 1)
+            (λ i from to. all i (omega only from) (omega only to)))
+
+-- ---- What is left at a place
+
+-- The rows from an item on, where `init` are the places before the last one.
+abbrev pub left_at : Layout → (disk : ℕ → List ℕ) → (is_index : Bool) → (init : List Place) → (number next : ℕ) → Rows
+left_at layout disk is_index init number next =
+    pending 20 layout disk is_index (init ++ [ record { number = number; next = next } ]) whole
+
+-- The rows under a child of the last page
+abbrev pub under : Layout → (disk : ℕ → List ℕ) → (is_index : Bool) → (init : List Place) → (child : ℕ) → Rows
+under layout disk is_index init = tree (20 - length init - 1) layout disk is_index false
+
+abbrev pub some_items :
+    Layout → (disk : ℕ → List ℕ) → (is_index : Bool) → (init : List Place) → (number : ℕ) → Node → (left index : ℕ) → Rows
+some_items layout disk is_index init number it left index =
+    item_rows (under layout disk is_index init) layout disk it (disk number) left index
+
+mod _ (layout : Layout) (disk : ℕ → List ℕ) (is_index : Bool) (init : List Place) (number : ℕ) (it : Node)
+    (is_node : node layout number (disk number) ≡ Some it) where
+  abbrev here : (next : ℕ) → Rows
+  here = left_at layout disk is_index init number
+
+  abbrev some : (left index : ℕ) → Rows
+  some = some_items layout disk is_index init number it
+
+  abbrev later : Rows
+  later = pending 20 layout disk is_index init whole
+
+  pub rest_is : (next : ℕ) → here next ≡ before (some (items it - next) next) later
+  rest_is next = pending-last 20 layout disk is_index init (record { number = number; next = next }) whole ∙ rw is_node refl
+
+  pub parted : (index : ℕ) → index ≤ items it → here 0 ≡ before (some index 0) (here index)
+  parted index fits =
+      let all : items it - 0 ≡ index + (items it - index) = omega only fits in
+      let from : 0 + index ≡ index = omega in
+      rest_is 0
+          ∙ ap (λ n. before (some n 0) later) all
+          ∙ ap (λ r. before r later)
+              (items_split (under layout disk is_index init) layout disk it (disk number) index (items it - index) 0)
+          ∙ ap (λ n. before (before (some index 0) (some (items it - index) n)) later) from
+          ∙ before-assoc (some index 0) (some (items it - index) index) later
+          ∙ sym (ap (before (some index 0)) (rest_is index))
+
+  -- Items that come before a place can be left out.
+  pub skips : (is_before : ℤ → List ℕ → Bool) (rows : Rows) → from_place is_before rows ≡ from_place is_before (here 0)
+      → IsWhole (here 0) → (index : ℕ) → index ≤ items it
+      → Each (λ rowid bytes. is_before rowid bytes ≡ true) (some index 0)
+      → (from_place is_before rows ≡ from_place is_before (here index)) × IsWhole (here index)
+  skips is_before rows same ends index fits less =
+      let split = parted index fits in
+      let whole_parts = whole-before (some index 0) (here index) (subst IsWhole split ends) in
+      (same ∙ ap (from_place is_before) split ∙ passed is_before (some index 0) (here index) whole_parts.0 less, whole_parts.1)

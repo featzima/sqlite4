@@ -1,0 +1,411 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Search ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.crate.needs use
+    search-impl-Scan-narrow_entries-invariant_of-self-2-goal, search-impl-Scan-narrow_entries-invariant_of-self-else-page-goal,
+    search-impl-Scan-narrow_entries-invariant_of-self-goal, search-impl-Scan-narrow_entries-prove-goal,
+    search-impl-Scan-narrow_entries-returns-clause-rows-goal,
+    search-impl-Scan-narrow_entries-returns-else-node-clause-rows-goal,
+    search-impl-Scan-narrow_entries-returns-in_err-index-clause-rows-goal,
+    search-impl-Scan-narrow_entries-returns-then-is_leaf-clause-rows-goal, search-impl-Scan-search-loop-self-init-goal,
+    search-impl-Scan-search-loop-self-preserved-goal, search-impl-Scan-search-returns-in-Err-clause-rows-goal,
+    search-impl-Scan-search-returns-in-None-clause-rows-goal, search-is_lower-item-cell-requires-clause-index-goal,
+    search-is_lower-returns-clause-answer-goal
+from Rattle.btree.crate.proofs.Payload use range
+from Rattle.btree.crate.proofs.Seek use at_page, new_place, start_of
+from Rattle.btree.specs use
+    AreSorted, IsAboveKey, IsAtKey, IsKeyPlace, IsLast, NarrowsKey, Reaches, Rows, Stands, entry_at, left_in, pending, record_of,
+    whole, whole_tree, width
+from Rattle.btree.specs.Lemmas.Entries use
+    arrives_for, at_item, from_root, inner_place, leaf_place, never_damaged, on_its_page, said_of, stands_so
+from Rattle.btree.specs.Lemmas.Moves use no_node
+from Rattle.btree.specs.Lemmas.Places use is_last, set_is_last, sound_with
+from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step
+from Rattle.core.specs.Traits.Cmp use Less, Ordering
+from Rattle.page.specs use child, item, items, node
+from Rattle.page.types use Entry, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], drop, eqb, false, inl, inr, length, refl, take, true, ◌&&◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌⊎◌
+from native.List use get_elem?, length-append, length-take_of_le, set
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- One entry
+
+pub search-is_lower-item-cell-requires-clause-index {𝓁} : search-is_lower-item-cell-requires-clause-index-goal {𝓁}
+search-is_lower-item-cell-requires-clause-index generics known =
+    elim known.if-is_leaf.branch [
+      | inl way ↦ rw (way.at-is, way.if-is_leaf.is) known.requires.index
+      | inr way ↦
+        rw (way.at-is, way.at.is, way.if-is_leaf.is, known.requires.kind) (omega only known.requires.index)
+    ]
+
+pub search-is_lower-returns-clause-answer {𝓁} : search-is_lower-returns-clause-answer-goal {𝓁}
+search-is_lower-returns-clause-answer generics known world fits =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let layout = known.args.layout.now in
+    let it = known.args.node.now in
+    let number = known.args.number in
+    let index = known.args.index in
+    let bytes = known.in-Some.field-0 in
+    let at = known.in-Entry.field-0 in
+    let entry : Option (List ℕ) = entry_at layout disk it (disk number) index in
+    let where_it : known.if-is_leaf.at ≡ at_item it.is_leaf index =
+        elim known.if-is_leaf.branch [
+          | inl way ↦ rw way.if-is_leaf.is way.at-is
+          | inr way ↦ rw way.if-is_leaf.is (way.at-is ∙ way.at.is)
+        ] in
+    let value : known.match-found.value ≡ said_of known.if-local-size.found =
+        elim known.match-found.branch [
+          | inl way ↦
+            rw (way.value-is, way.in-Some-found.is)
+              (elim way.match-found-in-Some.branch [
+                | inl less ↦ rw (less.value-is, less.in-Less.is) refl
+                | inr more ↦
+                  rw more.value-is
+                    (elim more.in_default-found.is [ inl equal ↦ rw equal.is refl | inr greater ↦ rw greater.is refl ])
+              ])
+          | inr way ↦ rw (way.value-is, way.in-None-found.is) refl
+        ] in
+    rw value
+      (elim known.if-local-size.branch [
+        | inl way ↦
+          let same : bytes.now ≡ disk number = known.page-bytes.ensures.bytes world bytes (rw way.end-pages at fits) known.in-Some.is in
+          let is : item layout it (disk number) (at_item it.is_leaf index) ≡ Entry at =
+              rw (← same, ← where_it) (sym known.item-cell.ensures.value ∙ known.in-Entry.is) in
+          let read : way.index.result.now ≡ take at.size (drop at.start (disk number)) =
+              way.index.ensures.value ∙ range bytes.now at.start (at.start + at.size) at.size refl
+              ∙ ap (λ b. take at.size (drop at.start b)) same in
+          stands_so order entry way.index.result.now known.if-local-size.found
+            (λ whole there.
+              on_its_page layout disk (disk number) whole at way.if-local-size.is (rw is at there) ∙ sym read)
+            (way.found-is ∙ way.compare-found.ensures.value)
+        | inr way ↦
+          let earlier = way.read.ensures.earlier world fits in
+          let same : bytes.now ≡ disk number = known.page-bytes.ensures.bytes world bytes earlier known.in-Some.is in
+          let is : item layout it (disk number) (at_item it.is_leaf index) ≡ Entry at =
+              rw (← same, ← where_it) (sym known.item-cell.ensures.value ∙ known.in-Entry.is) in
+          let read : record_of layout disk (disk number) at ≡ Some way.borrow-read.new =
+              rw way.in-None-read.is at way.read.ensures.record world fits in
+          let same_bytes : way.deref.result.now ≡ way.borrow-read.new = way.deref.ensures.value in
+          stands_so order entry way.deref.result.now known.if-local-size.found
+            (λ whole there.
+              let both : Some whole ≡ Some way.borrow-read.new = sym (rw is at there) ∙ read in
+              cc only (both, same_bytes))
+            (way.found-is ∙ way.compare-found-else-local-size.ensures.value)
+      ])
+
+-- ---- One page
+
+pub search-impl-Scan-narrow_entries-prove {𝓁} : search-impl-Scan-narrow_entries-prove-goal {𝓁}
+search-impl-Scan-narrow_entries-prove generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let is : length places ≡ depth = sym known.len-depth.ensures.value in
+    let found : get_elem? places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let some : 0 < depth = omega only (known.requires.some, is) in
+    let sound = known.ranges.self-invariant.sound in
+    is_last places depth known.element-value.value is found some sound.0 sound.1
+
+pub search-impl-Scan-narrow_entries-returns-else-node-clause-rows {𝓁}
+    : search-impl-Scan-narrow_entries-returns-else-node-clause-rows-goal {𝓁}
+search-impl-Scan-narrow_entries-returns-else-node-clause-rows generics known world rows fits at =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let depth = known.len-depth.result in
+    let bytes = known.in-Some.field-0 in
+    let found : get_elem? old.places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let read = known.page-bytes.ensures.bytes world bytes (rw known.end-pages at fits) known.in-Some.is in
+    let page = at_page old.layout disk old.places at.0 at.1 depth known.element-value.value bytes.now known.node-node.result
+        at.2 (sym known.len-depth.ensures.value) found read known.node-node.ensures.value in
+    subst (AreSorted order Less) (no_node old.layout disk true at.0 (start_of at.1) (page.3 ∙ known.in-None-node.is))
+        (rw at.2 at at.4)
+
+pub search-impl-Scan-narrow_entries-returns-in_err-index-clause-rows {𝓁}
+    : search-impl-Scan-narrow_entries-returns-in_err-index-clause-rows-goal {𝓁}
+search-impl-Scan-narrow_entries-returns-in_err-index-clause-rows generics known world rows fits at =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let depth = known.len-depth.result in
+    let bytes = known.in-Some.field-0 in
+    let it = known.in-Some-node.field-0 in
+    let number = known.element-value.value.number in
+    let in_search = rw known.end-pages at fits in
+    let found : get_elem? old.places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let read = known.page-bytes.ensures.bytes world bytes (known.first_entry-index.ensures.earlier world in_search)
+        known.in-Some.is in
+    let page = at_page old.layout disk old.places at.0 at.1 depth known.element-value.value bytes.now known.node-node.result
+        at.2 (sym known.len-depth.ensures.value) found read known.node-node.ensures.value in
+    let is_node : node old.layout at.1 (disk at.1) ≡ Some it = page.3 ∙ known.in-Some-node.is in
+    let place : IsKeyPlace order old.layout disk it (disk at.1) (Err known.in_err-index.field-0) =
+        rw (known.in_err-index.is, page.0) at known.first_entry-index.ensures.place world in_search in
+    by_end known.in_err-index.field-0 place
+      (λ index small stands.
+        never_damaged order old.layout disk at.0 at.1 it is_node (at.6 it is_node) (rw at.2 at at.4) index small stands)
+  where
+    by_end : (end : Step)
+        → IsKeyPlace (generics.K-Wanted.order known.args.key.now) known.args.self.old.layout (generics.P-Pages.disk world)
+            known.in-Some-node.field-0 (generics.P-Pages.disk world at.1) (Err end)
+        → ((index : ℕ) → index < known.in-Some-node.field-0.count
+            → Stands (generics.K-Wanted.order known.args.key.now)
+                (entry_at known.args.self.old.layout (generics.P-Pages.disk world) known.in-Some-node.field-0
+                  (generics.P-Pages.disk world at.1) index) (Err Damaged) → ⊥)
+        → NarrowsKey (generics.K-Wanted.order known.args.key.now) known.args.self.old.layout (generics.P-Pages.disk world) rows
+            (Err end) known.args.self.new.places
+    by_end Damaged place never = never place.0 place.1 place.2
+    by_end Failed _ _ = tt
+    by_end End place _ = absurd place
+    by_end (Row _) place _ = absurd place
+
+pub search-impl-Scan-narrow_entries-invariant_of-self {𝓁} : search-impl-Scan-narrow_entries-invariant_of-self-goal {𝓁}
+search-impl-Scan-narrow_entries-invariant_of-self generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let index = known.in_ok-index.field-0 in
+    let new : Place = record { number = place.number; next = index } in
+    let fits = known.node-node.ensures.fits it known.in-Some-node.is in
+    let most = known.first_entry-index.ensures.fits index known.in_ok-index.is in
+    let small : new.next + 2 ≤ width = grind only (most, fits, known.ranges.self-layout-invariant.sizes) in
+    let before : depth - 1 ≤ length places = omega only known.len-depth.ensures.value in
+    let is : known.borrow-deref_mut.new ≡ set places (depth - 1) new =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+            ∙ ap (λ it. set it (depth - 1) new) known.deref_mut.ensures.before in
+    let ends : IsLast (take (depth - 1) places) known.borrow-deref_mut.new new =
+        subst (λ it. IsLast (take (depth - 1) places) it new) (sym is)
+            (set_is_last (take (depth - 1) places) places place new (depth - 1) known.prove
+                (length-take_of_le (depth - 1) places before) known.prove.3 small) in
+    record {
+      sound = sound_with (take (depth - 1) places) known.borrow-deref_mut.new new ends;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub search-impl-Scan-narrow_entries-invariant_of-self-else-page {𝓁} : search-impl-Scan-narrow_entries-invariant_of-self-else-page-goal {𝓁}
+search-impl-Scan-narrow_entries-invariant_of-self-else-page generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let index = known.in_ok-index.field-0 in
+    let new : Place = record { number = place.number; next = 2 * index + 1 } in
+    let fits = known.node-node.ensures.fits it known.in-Some-node.is in
+    let most = known.first_entry-index.ensures.fits index known.in_ok-index.is in
+    let small : new.next + 2 ≤ width = grind only (most, fits, known.ranges.self-layout-invariant.sizes) in
+    let before : depth - 1 ≤ length places = omega only known.len-depth.ensures.value in
+    let is : known.borrow-deref_mut-2.new ≡ set places (depth - 1) new =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+            ∙ ap (λ it. set it (depth - 1) new) known.deref_mut-2.ensures.before in
+    let ends : IsLast (take (depth - 1) places) known.borrow-deref_mut-2.new new =
+        subst (λ it. IsLast (take (depth - 1) places) it new) (sym is)
+            (set_is_last (take (depth - 1) places) places place new (depth - 1) known.prove
+                (length-take_of_le (depth - 1) places before) known.prove.3 small) in
+    record {
+      sound = sound_with (take (depth - 1) places) known.borrow-deref_mut-2.new new ends;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub search-impl-Scan-narrow_entries-invariant_of-self-2 {𝓁} : search-impl-Scan-narrow_entries-invariant_of-self-2-goal {𝓁}
+search-impl-Scan-narrow_entries-invariant_of-self-2 generics known =
+    let places = known.args.self.old.places in
+    let depth = known.len-depth.result in
+    let place = known.element-value.value in
+    let it = known.in-Some-node.field-0 in
+    let index = known.in_ok-index.field-0 in
+    let new : Place = record { number = place.number; next = 2 * index + 1 } in
+    let fits = known.node-node.ensures.fits it known.in-Some-node.is in
+    let most = known.first_entry-index.ensures.fits index known.in_ok-index.is in
+    let small : new.next + 2 ≤ width = grind only (most, fits, known.ranges.self-layout-invariant.sizes) in
+    let before : depth - 1 ≤ length places = omega only known.len-depth.ensures.value in
+    let is : known.borrow-deref_mut-2.new ≡ set places (depth - 1) new =
+        sym known.deref_mut-2.ensures.after ∙ known.end-value
+            ∙ ap (λ it. set it (depth - 1) new) known.deref_mut-2.ensures.before in
+    let ends : IsLast (take (depth - 1) places) known.borrow-deref_mut-2.new new =
+        subst (λ it. IsLast (take (depth - 1) places) it new) (sym is)
+            (set_is_last (take (depth - 1) places) places place new (depth - 1) known.prove
+                (length-take_of_le (depth - 1) places before) known.prove.3 small) in
+    record {
+      sound = sound_with (take (depth - 1) places) known.borrow-deref_mut-2.new new ends;
+      fresh = λ no. absurd (grind only (no, known.requires.begun));
+    }
+
+pub search-impl-Scan-narrow_entries-returns-then-is_leaf-clause-rows {𝓁}
+    : search-impl-Scan-narrow_entries-returns-then-is_leaf-clause-rows-goal {𝓁}
+search-impl-Scan-narrow_entries-returns-then-is_leaf-clause-rows generics known world rows fits at =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let depth = known.len-depth.result in
+    let bytes = known.in-Some.field-0 in
+    let it = known.in-Some-node.field-0 in
+    let index = known.in_ok-index.field-0 in
+    let in_search = rw known.end-pages at fits in
+    let found : get_elem? old.places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let read = known.page-bytes.ensures.bytes world bytes (known.first_entry-index.ensures.earlier world in_search)
+        known.in-Some.is in
+    let page = at_page old.layout disk old.places at.0 at.1 depth known.element-value.value bytes.now known.node-node.result
+        at.2 (sym known.len-depth.ensures.value) found read known.node-node.ensures.value in
+    let is_node : node old.layout at.1 (disk at.1) ≡ Some it = page.3 ∙ known.in-Some-node.is in
+    let place : IsKeyPlace order old.layout disk it (disk at.1) (Ok index) =
+        rw (known.in_ok-index.is, page.0) at known.first_entry-index.ensures.place world in_search in
+    let most = known.first_entry-index.ensures.fits index known.in_ok-index.is in
+    let new : known.args.self.new.places ≡ at.0 ++ [ record { number = at.1; next = index } ] =
+        ap (λ it. it.places) known.end-self
+            ∙ new_place old.places at.0 known.element-value.value at.1 depth index known.borrow-deref_mut.new
+                known.deref_mut.result.old known.deref_mut.result.new at.2 page.1 page.0 known.deref_mut.ensures.before
+                known.end-value known.deref_mut.ensures.after in
+    rw new
+      (leaf_place order old.layout disk at.0 at.1 it is_node (at.6 it is_node) (rw at.2 at at.4) rows (rw at.2 at at.3) at.5
+        known.if-is_leaf.is index most place)
+
+pub search-impl-Scan-narrow_entries-returns-clause-rows {𝓁} : search-impl-Scan-narrow_entries-returns-clause-rows-goal {𝓁}
+search-impl-Scan-narrow_entries-returns-clause-rows generics known world rows fits at =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let depth = known.len-depth.result in
+    let bytes = known.in-Some.field-0 in
+    let again = known.in-Some-page.field-0 in
+    let it = known.in-Some-node.field-0 in
+    let index = known.in_ok-index.field-0 in
+    let in_search = known.page-bytes-2.ensures.earlier world fits in
+    let found : get_elem? old.places (depth - 1) ≡ Some known.element-value.value =
+        ap (λ it. get_elem? it (depth - 1)) (sym known.deref-place.ensures.value) ∙ known.element-value.is in
+    let read = known.page-bytes.ensures.bytes world bytes (known.first_entry-index.ensures.earlier world in_search)
+        known.in-Some.is in
+    let page = at_page old.layout disk old.places at.0 at.1 depth known.element-value.value bytes.now known.node-node.result
+        at.2 (sym known.len-depth.ensures.value) found read known.node-node.ensures.value in
+    let is_node : node old.layout at.1 (disk at.1) ≡ Some it = page.3 ∙ known.in-Some-node.is in
+    let place : IsKeyPlace order old.layout disk it (disk at.1) (Ok index) =
+        rw (known.in_ok-index.is, page.0) at known.first_entry-index.ensures.place world in_search in
+    let most = known.first_entry-index.ensures.fits index known.in_ok-index.is in
+    let last : Place = record { number = at.1; next = 2 * index + 1 } in
+    let new : known.args.self.new.places ≡ at.0 ++ [ last ] =
+        ap (λ it. it.places) known.end-self
+            ∙ new_place old.places at.0 known.element-value.value at.1 depth (2 * index + 1) known.borrow-deref_mut-2.new
+                known.deref_mut-2.result.old known.deref_mut-2.result.new at.2 page.1 page.0 known.deref_mut-2.ensures.before
+                known.end-value known.deref_mut-2.ensures.after in
+    let same : again.now ≡ disk at.1 =
+        known.page-bytes-2.ensures.bytes world again fits known.in-Some-page.is ∙ ap disk page.0 in
+    let number : known.child.result ≡ child old.layout it (disk at.1) index =
+        known.child.ensures.value ∙ ap (λ b. child old.layout it b index) same in
+    let levels : 20 - length (at.0 ++ [ last ]) ≡ 20 - length at.0 - 1 = omega only (length-append at.0 [ last ]) in
+    rw (new, number, levels)
+      (inner_place order old.layout disk at.0 at.1 it is_node (at.6 it is_node) (rw at.2 at at.4) rows (rw at.2 at at.3) at.5
+        known.if-is_leaf.is index most place)
+
+-- ---- From the root down
+
+pub search-impl-Scan-search-loop-self-init {𝓁} : search-impl-Scan-search-loop-self-init-goal {𝓁}
+search-impl-Scan-search-loop-self-init generics known =
+    let old = known.args.self.old in
+    let not_empty : (eqb old.layout.count 0 && eqb old.root 1) ≡ false =
+        elim known.not-then-count-eq0.branch [
+          | inl other ↦ grind only other.if-count-eq0.is
+          | inr other ↦ grind only (other.if-count-eq0.is, other.if-root-eq1.is)
+        ] in
+    rw known.clear.ensures.empties
+      ((refl, refl, refl), refl, omega, tt, known.requires.size, refl, λ world fits. fits,
+        λ world fits sorted.
+          from_root (generics.K-Wanted.order known.args.key.now) old.layout (generics.P-Pages.disk world) old.root not_empty sorted)
+
+pub search-impl-Scan-search-returns-in-None-clause-rows {𝓁} : search-impl-Scan-search-returns-in-None-clause-rows-goal {𝓁}
+search-impl-Scan-search-returns-in-None-clause-rows generics known world fits sorted =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let layout = old.layout in
+    let before_it = known.loop-self.self in
+    let holds = known.loop-self.invariant in
+    let rows : Rows = whole_tree layout disk true old.root in
+    let on_pages = rw known.end-pages at fits in
+    let in_enter = known.narrow_entries.ensures.earlier world on_pages in
+    let above : IsAboveKey order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number =
+        holds.7 world (known.enter.ensures.earlier world in_enter) sorted in
+    let went = rw known.in-None.is at known.enter.ensures.places in
+    let kind : before_it.is_index ≡ true = holds.0.1 ∙ known.requires.kind in
+    let enters = rw (known.in-None.is, holds.0.0, kind) at known.enter.ensures.rows world in_enter in
+    let entered : IsAtKey order layout disk rows known.borrow-enter-2.new.places =
+        rw went.2 (arrives_for order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number enters above) in
+    let same : known.borrow-enter-2.new.layout ≡ layout = known.enter.ensures.same.0 ∙ holds.0.0 in
+    let narrows = rw (known.in-Ok.is, known.in-None-narrow_entries.is, same) at known.narrow_entries.ensures.rows world rows on_pages in
+    let new = known.args.self.new in
+    let new_layout : new.layout ≡ layout =
+        ap (λ it. it.layout) known.end-self ∙ known.narrow_entries.ensures.same.0 ∙ same in
+    let new_kind : new.is_index ≡ true =
+        ap (λ it. it.is_index) known.end-self ∙ known.narrow_entries.ensures.same.1 ∙ known.enter.ensures.same.1 ∙ kind in
+    let new_begun : new.has_begun ≡ true =
+        ap (λ it. it.has_begun) known.end-self ∙ known.narrow_entries.ensures.begun in
+    let left : left_in disk new ≡ pending 20 layout disk true new.places whole = rw (new_layout, new_kind, new_begun) refl in
+    narrows entered ∙ ap (λ it. pending 20 layout disk true it whole) (sym (ap (λ it. it.places) known.end-self)) ∙ sym left
+
+no_end : (order : List ℕ → Option Ordering) (layout : Layout) (disk : ℕ → List ℕ) (rows rest : Rows) (end : Step)
+    (places : List Place)
+    → NarrowsKey order layout disk rows (Err end) places → Reaches order rows (Some end) rest
+no_end order layout disk rows rest Damaged places never = never
+no_end order layout disk rows rest Failed places _ = tt
+no_end order layout disk rows rest End places never = never
+no_end order layout disk rows rest (Row _) places never = never
+
+pub search-impl-Scan-search-returns-in-Err-clause-rows {𝓁} : search-impl-Scan-search-returns-in-Err-clause-rows-goal {𝓁}
+search-impl-Scan-search-returns-in-Err-clause-rows generics known world fits sorted =
+    let disk = generics.P-Pages.disk world in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let old = known.args.self.old in
+    let layout = old.layout in
+    let before_it = known.loop-self.self in
+    let holds = known.loop-self.invariant in
+    let rows : Rows = whole_tree layout disk true old.root in
+    let on_pages = rw known.end-pages at fits in
+    let in_enter = known.narrow_entries.ensures.earlier world on_pages in
+    let above : IsAboveKey order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number =
+        holds.7 world (known.enter.ensures.earlier world in_enter) sorted in
+    let went = rw known.in-None.is at known.enter.ensures.places in
+    let kind : before_it.is_index ≡ true = holds.0.1 ∙ known.requires.kind in
+    let enters = rw (known.in-None.is, holds.0.0, kind) at known.enter.ensures.rows world in_enter in
+    let entered : IsAtKey order layout disk rows known.borrow-enter-2.new.places =
+        rw went.2 (arrives_for order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number enters above) in
+    let same : known.borrow-enter-2.new.layout ≡ layout = known.enter.ensures.same.0 ∙ holds.0.0 in
+    let narrows = rw (known.in-Err.is, same) at known.narrow_entries.ensures.rows world rows on_pages in
+    no_end order layout disk rows (left_in disk known.args.self.new) known.in-Err.field-0
+        known.borrow-narrow_entries-2.new.places (narrows entered)
+
+pub search-impl-Scan-search-loop-self-preserved {𝓁} : search-impl-Scan-search-loop-self-preserved-goal {𝓁}
+search-impl-Scan-search-loop-self-preserved generics known =
+    let old = known.args.self.old in
+    let layout = old.layout in
+    let before_it = known.loop-self.self in
+    let holds = known.loop-self.invariant in
+    let kind : before_it.is_index ≡ true = holds.0.1 ∙ known.requires.kind in
+    let same : known.borrow-enter-2.new.layout ≡ layout = known.enter.ensures.same.0 ∙ holds.0.0 in
+    let sound = known.ranges-returned-self-2.self-invariant.sound in
+    let size : generics.P-Pages.size known.borrow-narrow_entries-3.new ≡ generics.P-Pages.size known.loop-self.pages =
+        known.narrow_entries.ensures.size ∙ known.enter.ensures.size in
+    ((known.narrow_entries.ensures.same.0 ∙ same,
+        known.narrow_entries.ensures.same.1 ∙ known.enter.ensures.same.1 ∙ holds.0.1,
+        known.narrow_entries.ensures.same.2 ∙ known.enter.ensures.same.2 ∙ holds.0.2),
+      known.narrow_entries.ensures.begun, sound.0, sound.1, size ∙ holds.4, size ∙ holds.5,
+      λ world fits. holds.6 world (known.enter.ensures.earlier world (known.narrow_entries.ensures.earlier world fits)),
+      λ world fits sorted.
+        let disk = generics.P-Pages.disk world in
+        let order = generics.K-Wanted.order known.args.key.now in
+        let rows : Rows = whole_tree layout disk true old.root in
+        let in_enter = known.narrow_entries.ensures.earlier world fits in
+        let above : IsAboveKey order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number =
+            holds.7 world (known.enter.ensures.earlier world in_enter) sorted in
+        let went = rw known.in-None.is at known.enter.ensures.places in
+        let enters = rw (known.in-None.is, holds.0.0, kind) at known.enter.ensures.rows world in_enter in
+        let entered : IsAtKey order layout disk rows known.borrow-enter-2.new.places =
+            rw went.2
+                (arrives_for order layout disk rows before_it.places known.loop-self.is_root known.loop-self.number enters above) in
+        let narrows = rw (known.in-Ok.is, known.in-Some-narrow_entries.is, same)
+            at known.narrow_entries.ensures.rows world rows fits in
+        narrows entered)

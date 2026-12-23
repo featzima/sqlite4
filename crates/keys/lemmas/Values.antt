@@ -1,0 +1,32 @@
+-- Values and keys, one value after the other.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, and_then
+from Rattle.keys.specs use integer, last_integer, stands
+from Rattle.rowcodec.types use Value
+from RattleGenerated.Prelude use List, Option, [], length, refl, ℤ, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+then_equal : (order : Ordering) → and_then order Equal ≡ order
+then_equal Less = refl
+then_equal Equal = refl
+then_equal Greater = refl
+
+then_assoc : (a b c : Ordering) → and_then a (and_then b c) ≡ and_then (and_then a b) c
+then_assoc Less b c = refl
+then_assoc Equal b c = refl
+then_assoc Greater b c = refl
+
+pub stands_one_more : (part : ℕ → Value → Ordering) (column : ℕ) (row : List Value) (value : Value)
+    → stands part column (row ++ [ value ]) ≡ and_then (stands part column row) (part (column + length row) value)
+stands_one_more part column [] value =
+    then_equal (part column value) ∙ ap (λ n. part n value) omega
+stands_one_more part column (first ∷ row) value =
+    let next : column + 1 + length row ≡ column + length (first ∷ row) = omega in
+    ap (and_then (part column first)) (stands_one_more part (column + 1) row value ∙ ap (λ n. and_then (stands part (column + 1) row) (part n value)) next)
+      ∙ then_assoc (part column first) (stands part (column + 1) row) (part (column + length (first ∷ row)) value)
+
+pub last_one_more : (so_far : Option ℤ) (row : List Value) (value : Value)
+    → last_integer so_far (row ++ [ value ]) ≡ integer value
+last_one_more so_far [] value = refl
+last_one_more so_far (first ∷ row) value = last_one_more (integer first) row value

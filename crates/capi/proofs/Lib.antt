@@ -1,8 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Lookups
+
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
 from Rattle.capi.crate.needs use value_at-returns-goal
+pub from Rattle.capi.crate.proofs.Lookups use *
 from Rattle.capi.specs use at
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.rowcodec.types use Null, Value

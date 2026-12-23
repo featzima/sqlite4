@@ -7,10 +7,10 @@ from RattleGenerated.Prelude use ⊤
 
 -- This program claims nothing of its system calls.
 abbrev pub roots {𝓁} : roots-given {𝓁, _}
-roots = record { File-ghosts = record { allows = no_claim }; loop-root = λ _. ⊤; loop-database = λ _. ⊤ }
+roots = record { File-ghosts = record { allows = no_claim }; loop-tree = λ _. ⊤; loop-step = λ _. ⊤ }
 
 abbrev pub rows {𝓁} : rows-given {𝓁, _}
-rows = record { File-ghosts = record { allows = no_claim }; loop-root = λ _. ⊤; loop-row = λ _. ⊤ }
+rows = record { File-ghosts = record { allows = no_claim }; loop-root = λ _. ⊤; loop-row = λ _. ⊤; loop-step = λ _. ⊤ }
 
 abbrev pub time {𝓁} : time-given {𝓁, _}
 time = record { File-ghosts = record { allows = no_claim }; loop-file = λ _. ⊤; loop-database = λ _. ⊤ }

@@ -1,0 +1,148 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Values ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use tied
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, and_then, is_eq
+from Rattle.keys.crate.needs use
+    impl-Values-a-for-Last-add-returns-goal, impl-Values-b-for-Compared-k-a-add-returns-goal,
+    impl-Wanted-for-Key-a-compare-returns-goal, impl-Wanted-for-Key-a-compare-returns-then-is_eq-goal,
+    rowid-returns-goal, rowid-returns-in_err-read_to-goal
+from Rattle.keys.specs use if_long, integer, last_integer, order, part, stands
+from Rattle.keys.specs.Lemmas.Values use last_one_more, stands_one_more
+from Rattle.rowcodec.specs use decode
+from Rattle.rowcodec.types use Value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, inl, inr, leb, length, ltb, min, refl, true, ℤ, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from native.List use length-append
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- The rowid of an entry
+
+pub impl-Values-a-for-Last-add-returns {𝓁} : impl-Values-a-for-Last-add-returns-goal {𝓁}
+impl-Values-a-for-Last-add-returns known =
+    let value = known.args.value in
+    let is : known.match-value.value ≡ integer value =
+        elim known.match-value.branch [
+          | inl way ↦ way.value-is ∙ rw way.in-Integer.is refl
+          | inr way ↦
+            way.value-is
+              ∙ elim way.in_default.is [
+                  | inl null ↦ rw null.is refl
+                  | inr (inl real) ↦ rw real.is refl
+                  | inr (inr (inl text)) ↦ rw text.is refl
+                  | inr (inr (inr blob)) ↦ rw blob.is refl
+                ]
+        ] in
+    record {
+      row = λ row has. ap (λ it. it.integer) known.end-self ∙ is ∙ sym (last_one_more None row value);
+      fixed = refl;
+    }
+
+pub rowid-returns-in_err-read_to {𝓁} : rowid-returns-in_err-read_to-goal {𝓁}
+rowid-returns-in_err-read_to known =
+    let (added, has, all) = known.read_to.ensures.columns [] refl in
+    let none : decode (length known.args.entry.now) known.args.entry.now ≡ None =
+        rw (known.in_err-read_to.is, known.len.ensures.value) at all in
+    rw none refl
+
+pub rowid-returns {𝓁} : rowid-returns-goal {𝓁}
+rowid-returns known =
+    let (added, has, all) = known.read_to.ensures.columns [] refl in
+    let whole = rw (known.in_ok-read_to.is, known.len.ensures.value) at all in
+    has ∙ sym (rw whole.0 refl)
+
+-- ---- A key
+
+pub impl-Values-b-for-Compared-k-a-add-returns {𝓁} : impl-Values-b-for-Compared-k-a-add-returns-goal {𝓁}
+impl-Values-b-for-Compared-k-a-add-returns known =
+    record {
+      fixed = ap (λ it. it.key) known.end-self;
+      row = λ row has.
+        let old = known.args.self.old in
+        let new = known.args.self.new in
+        let key = old.key.now in
+        let value = known.args.value in
+        let step = known.if-column-len in
+        let same_key : new.key ≡ old.key = ap (λ it. it.key) known.end-self in
+        let column : new.column ≡ step.self-column = ap (λ it. it.column) known.end-self in
+        let stands_now : new.stands ≡ step.self-stands = ap (λ it. it.stands) known.end-self in
+        let more = stands_one_more (part key.orders.now key.values) 0 row value in
+        let size : length (row ++ [ value ]) ≡ length row + 1 = length-append row [ value ] in
+        rw (same_key, column, stands_now, more, size)
+          (elim step.branch [
+            | inl way ↦
+              let below : old.column < length key.values = rw known.len.ensures.value at way.if-column-len.is in
+              let at : old.column ≡ 0 + length row = omega only (has.0, below) in
+              (way.self-column-is ∙ omega only (has.0, below),
+                way.self-stands-is
+                  ∙ elim way.if-is_eq.branch [
+                      | inl equal ↦
+                        let tie : old.stands ≡ Equal = tied old.stands (sym way.is_eq.ensures.value ∙ equal.if-is_eq.is) in
+                        equal.self-stands-is ∙ equal.part-stands.ensures.value
+                          ∙ ap (λ n. part key.orders.now key.values n value) at
+                          ∙ sym (rw (← has.1, tie) refl)
+                      | inr other ↦
+                        other.self-stands-is ∙ has.1
+                          ∙ sym (rw (← has.1) (stays old.stands (part key.orders.now key.values (0 + length row) value)
+                              (sym way.is_eq.ensures.value ∙ other.if-is_eq.is)))
+                    ])
+            | inr way ↦
+              let behind : length key.values ≤ old.column = rw known.len.ensures.value at way.if-column-len.is in
+              let beyond : ltb (0 + length row) (length key.values) ≡ false = grind only (has.0, behind) in
+              (way.self-column-is ∙ omega only (has.0, behind),
+                way.self-stands-is ∙ has.1 ∙ sym (rw beyond (then_equal (stands (part key.orders.now key.values) 0 row))))
+          ]);
+    }
+  where
+    stays : (first next : Ordering) → is_eq first ≡ false → and_then first next ≡ first
+    stays Less next _ = refl
+    stays Equal next other = absurd (cc other)
+    stays Greater next _ = refl
+
+    then_equal : (first : Ordering) → and_then first Equal ≡ first
+    then_equal Less = refl
+    then_equal Equal = refl
+    then_equal Greater = refl
+
+short : (is_long : Bool) (it : Ordering) → is_long ≡ false → it ≡ Equal → if_long is_long it ≡ None
+short is_long it few same = rw (few, same) refl
+
+enough : (is_long : Bool) (it : Ordering) → (is_long ≡ true) ⊎ (is_eq it ≡ false) → if_long is_long it ≡ Some it
+enough is_long Less _ = refl
+enough true Equal _ = refl
+enough false Equal either = absurd (elim either [ inl long ↦ cc long | inr other ↦ cc other ])
+enough is_long Greater _ = refl
+
+pub impl-Wanted-for-Key-a-compare-returns-then-is_eq {𝓁} : impl-Wanted-for-Key-a-compare-returns-then-is_eq-goal {𝓁}
+impl-Wanted-for-Key-a-compare-returns-then-is_eq known =
+    let key = known.args.self.now in
+    let entry = known.args.entry.now in
+    let compared = known.borrow-read_to.new in
+    let (added, has, all) = known.read_to-count.ensures.columns [] (omega, refl) in
+    let whole : (decode (length key.values) entry ≡ Some added) × (known.in_ok-count.field-0 ≡ length added) =
+        rw (known.in_ok-count.is, known.len.ensures.value) at all in
+    let few : leb (length key.values) (length added) ≡ false =
+        grind only (known.if-count-len.is, known.len-2.ensures.value, whole.1) in
+    let same_key : compared.key ≡ known.args.self = known.read_to-count.ensures.fixed in
+    let tie : stands (part key.orders.now key.values) 0 added ≡ Equal =
+        rw same_key at (sym has.1) ∙ tied compared.stands (sym known.is_eq.ensures.value ∙ known.if-is_eq.is) in
+    rw whole.0 (sym (short (leb (length key.values) (length added)) (stands (part key.orders.now key.values) 0 added) few tie))
+
+pub impl-Wanted-for-Key-a-compare-returns {𝓁} : impl-Wanted-for-Key-a-compare-returns-goal {𝓁}
+impl-Wanted-for-Key-a-compare-returns known =
+    let key = known.args.self.now in
+    let entry = known.args.entry.now in
+    let compared = known.borrow-read_to.new in
+    let (added, has, all) = known.read_to-count.ensures.columns [] (omega, refl) in
+    let whole : (decode (length key.values) entry ≡ Some added) × (known.in_ok-count.field-0 ≡ length added) =
+        rw (known.in_ok-count.is, known.len.ensures.value) at all in
+    let same_key : compared.key ≡ known.args.self = known.read_to-count.ensures.fixed in
+    let it : stands (part key.orders.now key.values) 0 added ≡ compared.stands = rw same_key at (sym has.1) in
+    let either : (leb (length key.values) (length added) ≡ true) ⊎ (is_eq (stands (part key.orders.now key.values) 0 added) ≡ false) =
+        elim known.not-then-count-len.branch [
+          | inl way ↦ inl (grind only (way.if-count-len.is, known.len-2.ensures.value, whole.1))
+          | inr way ↦ inr (rw it (sym way.is_eq.ensures.value ∙ way.if-is_eq.is))
+        ] in
+    ap Some (sym it)
+      ∙ sym (rw whole.0 (enough (leb (length key.values) (length added)) (stands (part key.orders.now key.values) 0 added) either))

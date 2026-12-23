@@ -1,0 +1,128 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Texts ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, take_next
+from Rattle.core.specs.Traits.Cmp use Ordering, nat_cmp, text_cmp
+from Rattle.keys.crate.needs use
+    text-compare_letters-loop-place-preserved-goal, text-compare_letters-returns-goal,
+    text-compare_letters-returns-then-first-second-goal, text-trimmed-loop-end-init-goal, text-trimmed-loop-end-preserved-goal,
+    text-trimmed-returns-goal
+from Rattle.keys.specs use lower, trimmed
+from Rattle.keys.specs.Lemmas.Texts use
+    both_zero, left_ends, other_letter, right_ends, same_letter, seen, trimmed_other, trimmed_space
+from RattleGenerated.Prelude use List, Some, [], drop, inl, inr, length, refl, take, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from native.List use get_elem?, length-drop, take_of_length-le
+from std.Path use ap, sym, ◌∙◌
+
+pub text-compare_letters-returns-then-first-second {𝓁} : text-compare_letters-returns-then-first-second-goal {𝓁}
+text-compare_letters-returns-then-first-second known =
+    let left = known.args.left.now in
+    let right = known.args.right.now in
+    let place = known.loop-place.place in
+    let a = known.element-left.value in
+    let b = known.element-right.value in
+    let is_a : known.lower.result ≡ lower a = known.lower.ensures.value in
+    let is_b : known.lower-then-place-len.result ≡ lower b = known.lower-then-place-len.ensures.value in
+    let other : lower a ≢ lower b = λ same. known.if-first-second.is (is_a ∙ same ∙ sym is_b) in
+    let answer : known.cmp.result ≡ nat_cmp (lower a) (lower b) = rw (is_a, is_b) at known.cmp.ensures.value in
+    answer
+      ∙ sym
+          (known.loop-place.invariant.2
+            ∙ rw (drop_next left place known.element-left.is, drop_next right place known.element-right.is)
+                (other_letter a b (drop (place + 1) left) (drop (place + 1) right) (length left) (length right) other))
+
+pub text-compare_letters-loop-place-preserved {𝓁} : text-compare_letters-loop-place-preserved-goal {𝓁}
+text-compare_letters-loop-place-preserved known =
+    let left = known.args.left.now in
+    let right = known.args.right.now in
+    let place = known.loop-place.place in
+    let a = known.element-left.value in
+    let b = known.element-right.value in
+    let is_a : known.lower.result ≡ lower a = known.lower.ensures.value in
+    let is_b : known.lower-then-place-len.result ≡ lower b = known.lower-then-place-len.ensures.value in
+    let same : lower a ≡ lower b = sym is_a ∙ known.if-first-second.is ∙ is_b in
+    let some : lower a ≢ 0 = λ none. known.if-first-eq0.is (is_a ∙ none) in
+    rw known.place.is
+      (omega only (at_bound left place known.element-left.is), omega only (at_bound right place known.element-right.is),
+        known.loop-place.invariant.2
+          ∙ rw (drop_next left place known.element-left.is, drop_next right place known.element-right.is)
+              (same_letter a b (drop (place + 1) left) (drop (place + 1) right) (length left) (length right) same some))
+
+-- Behind the end of a list there is nothing.
+all_dropped : (list : List ℕ) (place : ℕ) → length list ≤ place → drop place list ≡ []
+all_dropped [] zero _ = refl
+all_dropped [] (suc place) _ = refl
+all_dropped (first ∷ list) zero behind = absurd (omega only (behind))
+all_dropped (first ∷ list) (suc place) behind = all_dropped list place (omega only (behind))
+
+pub text-compare_letters-returns {𝓁} : text-compare_letters-returns-goal {𝓁}
+text-compare_letters-returns known =
+    let left = known.args.left.now in
+    let right = known.args.right.now in
+    let place = known.loop-place.place in
+    let m = length left in
+    let n = length right in
+    let (in_left, in_right, so_far) = known.loop-place.invariant in
+    let answer : known.cmp-2.result ≡ nat_cmp m n =
+        rw (known.len-2.ensures.value, known.len-3.ensures.value) at known.cmp-2.ensures.value in
+    let sizes : (m ≡ place + length (drop place left)) × (n ≡ place + length (drop place right)) =
+        (omega only (length-drop place left, in_left), omega only (length-drop place right, in_right)) in
+    let rest : text_cmp (seen (drop place left) m) (seen (drop place right) n) ≡ nat_cmp m n =
+        elim known.after-loop-place.branch [
+          | inl way ↦
+            let a = way.element-left.value in
+            let b = way.element-right.value in
+            let none_a : lower a ≡ 0 = sym way.lower.ensures.value ∙ way.if-first-eq0.is in
+            let none_b : lower b ≡ 0 =
+                sym way.lower-then-place-len.ensures.value ∙ sym way.if-first-second.is ∙ way.if-first-eq0.is in
+            rw (drop_next left place way.element-left.is, drop_next right place way.element-right.is)
+              (both_zero a b (drop (place + 1) left) (drop (place + 1) right) m n none_a none_b)
+          | inr way ↦
+            elim way.not-then-place-len.branch [
+              | inl ends ↦
+                let behind : m ≤ place = rw known.len.ensures.value at ends.if-place-len.is in
+                rw (all_dropped left place behind) (left_ends (drop place right) n place m (omega only (behind, in_left)) sizes.1)
+              | inr ends ↦
+                let behind : n ≤ place = rw ends.len-then-place-len.ensures.value at ends.if-place-len-then-place-len.is in
+                rw (all_dropped right place behind) (right_ends (drop place left) m place n (omega only (behind, in_right)) sizes.0)
+            ]
+        ] in
+    answer ∙ sym (so_far ∙ rest)
+
+pub text-trimmed-loop-end-init {𝓁} : text-trimmed-loop-end-init-goal {𝓁}
+text-trimmed-loop-end-init known =
+    let text = known.args.text.now in
+    let size : known.len-end.result ≡ length text = known.len-end.ensures.value in
+    (omega only (size), ap trimmed (sym (take_of_length-le text (omega only (size)))))
+
+pub text-trimmed-loop-end-preserved {𝓁} : text-trimmed-loop-end-preserved-goal {𝓁}
+text-trimmed-loop-end-preserved known =
+    let text = known.args.text.now in
+    let end = known.loop-end.end in
+    let less : known.end.result ≡ end - 1 = known.end.is in
+    let next : end ≡ end - 1 + 1 = omega only (known.if-end-gt0.is) in
+    let space : get_elem? text (end - 1) ≡ Some 32 = known.element-text.is ∙ ap Some known.if-text-eq32.is in
+    let one_more : take end text ≡ take (end - 1) text ++ [ 32 ] =
+        ap (λ n. take n text) next ∙ take_next text (end - 1) space in
+    rw less
+      (omega only (known.loop-end.invariant.0),
+        known.loop-end.invariant.1 ∙ ap trimmed one_more ∙ trimmed_space (take (end - 1) text))
+
+pub text-trimmed-returns {𝓁} : text-trimmed-returns-goal {𝓁}
+text-trimmed-returns known =
+    let text = known.args.text.now in
+    let end = known.loop-end.end in
+    let cut : known.index.result.now ≡ take end text = grind only (known.index.ensures.value) in
+    let same : trimmed (take end text) ≡ take end text =
+        elim known.not-then-end-gt0.branch [
+          | inl way ↦
+            let none : end ≡ 0 = omega only (way.if-end-gt0.is) in
+            rw none refl
+          | inr way ↦
+            let next : end ≡ end - 1 + 1 = omega only (way.if-end-gt0.is) in
+            let one_more : take end text ≡ take (end - 1) text ++ [ way.element-text.value ] =
+                ap (λ n. take n text) next ∙ take_next text (end - 1) way.element-text.is in
+            rw one_more (trimmed_other (take (end - 1) text) way.element-text.value way.if-text-eq32.is)
+        ] in
+    cut ∙ sym (known.loop-end.invariant.1 ∙ same)

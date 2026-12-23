@@ -1,0 +1,92 @@
+-- What one entry of an index says about those before and behind it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.btree.specs use AreNotLower, AreSorted, Each, IsWhole, Rows, before, damaged, row, whole
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, is_lt, rank
+from RattleGenerated.Prelude use List, None, Option, Some, false, refl, true, ℤ, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub rank_of_lower : (it : Ordering) → is_lt (Some it) ≡ true → rank it ≡ 0
+rank_of_lower Less _ = refl
+rank_of_lower Equal never = absurd (cc only never)
+rank_of_lower Greater never = absurd (cc only never)
+
+pub lower_of_rank : (it : Ordering) → rank it ≤ 0 → is_lt (Some it) ≡ true
+lower_of_rank Less _ = refl
+lower_of_rank Equal never = absurd (omega only never)
+lower_of_rank Greater never = absurd (omega only never)
+
+pub not_lower_of_rank : (it : Ordering) → 0 < rank it → is_lt (Some it) ≡ false
+not_lower_of_rank Less never = absurd (omega only never)
+not_lower_of_rank Equal _ = refl
+not_lower_of_rank Greater _ = refl
+
+pub rank_of_not_lower : (it : Ordering) → is_lt (Some it) ≡ false → 0 < rank it
+rank_of_not_lower Less never = absurd (cc only never)
+rank_of_not_lower Equal _ = omega
+rank_of_not_lower Greater _ = omega
+
+mod _ (order : List ℕ → Option Ordering) where
+  pub first_of : (least : Ordering) (rowid : ℤ) (entry : List ℕ) (rest : Rows) → AreSorted order least (row rowid entry rest)
+      → (it : Ordering) × (order entry ≡ Some it) × (rank least ≤ rank it) × AreSorted order it rest
+  first_of least rowid entry rest sorted = by_order (order entry) refl sorted
+    where
+      by_order : (found : Option Ordering) → order entry ≡ found
+          → elim found [ None ↦ ⊥ | Some it ↦ (rank least ≤ rank it) × AreSorted order it rest ]
+          → (it : Ordering) × (order entry ≡ Some it) × (rank least ≤ rank it) × AreSorted order it rest
+      by_order None _ never = absurd never
+      by_order (Some it) is sorted = (it, is, sorted.0, sorted.1)
+
+  pub sorted_whole : (least : Ordering) (rows : Rows) → AreSorted order least rows → IsWhole rows
+  sorted_whole least whole _ = tt
+  sorted_whole least damaged never = absurd never
+  sorted_whole least (row rowid entry rest) sorted =
+      let first = first_of least rowid entry rest sorted in
+      sorted_whole first.0 rest first.3
+
+  pub sorted_from : (lower least : Ordering) (rows : Rows) → rank lower ≤ rank least → AreSorted order least rows
+      → AreSorted order lower rows
+  sorted_from lower least whole _ _ = tt
+  sorted_from lower least damaged _ never = absurd never
+  sorted_from lower least (row rowid entry rest) most sorted =
+      let first = first_of least rowid entry rest sorted in
+      rw first.1 (omega only (most, first.2), first.3)
+
+  pub sorted_behind : (least : Ordering) (a b : Rows) → AreSorted order least (before a b)
+      → (now : Ordering) × (rank least ≤ rank now) × AreSorted order now b
+  sorted_behind least whole b sorted = (least, omega, sorted)
+  sorted_behind least damaged b never = absurd never
+  sorted_behind least (row rowid entry rest) b sorted =
+      let first = first_of least rowid entry (before rest b) sorted in
+      let later = sorted_behind first.0 rest b first.3 in
+      (later.0, omega only (first.2, later.1), later.2)
+
+  -- All entries before a lower one are lower.
+  pub lower_before : (least : Ordering) (a : Rows) (rowid : ℤ) (entry : List ℕ) (rest : Rows)
+      → AreSorted order least (before a (row rowid entry rest)) → is_lt (order entry) ≡ true
+      → Each (λ _ other. is_lt (order other) ≡ true) a
+  lower_before least whole rowid entry rest sorted low = tt
+  lower_before least damaged rowid entry rest never low = absurd never
+  lower_before least (row at first others) rowid entry rest sorted low =
+      let it = first_of least at first (before others (row rowid entry rest)) sorted in
+      let later = sorted_behind it.0 others (row rowid entry rest) it.3 in
+      let last = first_of later.0 rowid entry rest later.2 in
+      let small : rank last.0 ≡ 0 = rank_of_lower last.0 (ap is_lt (sym last.1) ∙ low) in
+      (ap is_lt it.1 ∙ lower_of_rank it.0 (omega only (small, later.1, last.2)),
+        lower_before it.0 others rowid entry rest it.3 low)
+
+  pub not_lower_from : (least : Ordering) (rows : Rows) → 0 < rank least → AreSorted order least rows → AreNotLower order rows
+  not_lower_from least whole _ _ = tt
+  not_lower_from least damaged _ _ = tt
+  not_lower_from least (row rowid entry rest) some sorted =
+      let first = first_of least rowid entry rest sorted in
+      let more : 0 < rank first.0 = omega only (some, first.2) in
+      (ap is_lt first.1 ∙ not_lower_of_rank first.0 more, not_lower_from first.0 rest more first.3)
+
+  -- No entry behind one that isn't lower is lower.
+  pub not_lower_behind : (least : Ordering) (rowid : ℤ) (entry : List ℕ) (rest : Rows)
+      → AreSorted order least (row rowid entry rest) → is_lt (order entry) ≡ false → AreNotLower order (row rowid entry rest)
+  not_lower_behind least rowid entry rest sorted high =
+      let first = first_of least rowid entry rest sorted in
+      let some = rank_of_not_lower first.0 (ap is_lt (sym first.1) ∙ high) in
+      (high, not_lower_from first.0 rest some first.3)

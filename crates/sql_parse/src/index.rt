@@ -1,0 +1,181 @@
+//! What an index sorts its entries by. A CREATE INDEX says that, and the constraints of a CREATE TABLE do.
+//!
+//! As for tables, the texts are those that SQLite keeps, so it has accepted them.
+
+use crate::reader::{Reader, copy, is_same, unquoted};
+use crate::table::{Column, place_of};
+use crate::token::Kind;
+
+#[derive(Drop)]
+pub struct Index {
+    pub parts: Vec<Sorted>,
+    /// Whether it is for the primary key. A table without rowids has its rows in the tree of this index.
+    pub is_primary: bool,
+}
+
+/// One column that an index sorts by.
+#[derive(Drop)]
+pub struct Sorted {
+    /// Its place in the table
+    pub column: usize,
+    /// The name of a collation, which says how texts are compared
+    pub collation: Vec<u8>,
+    pub is_descending: bool,
+}
+
+/// Words that aren't the name of a column unless they are in quotes.
+const VALUES: [&[u8]; 4] = [b"null", b"current_date", b"current_time", b"current_timestamp"];
+
+/// Reads a CREATE INDEX statement for a table with these columns. None if the index doesn't have all rows, or if it sorts
+/// by something else than columns.
+pub fn read(sql: &[u8], columns: &[Column]) -> Option<Index> {
+    let mut reader = Reader::new(sql);
+    if !reader.take(b"create") {
+        return None;
+    }
+    reader.take(b"unique");
+    if !reader.take(b"index") {
+        return None;
+    }
+    // Its name
+    reader.advance();
+    if !reader.take(b"on") {
+        return None;
+    }
+    // The name of the table
+    reader.advance();
+    let parts = reader.parts(columns, false)?;
+    if !matches!(reader.part.kind, Kind::End) {
+        return None;
+    }
+    Some(Index { parts, is_primary: false })
+}
+
+impl<'a> Reader<'a> {
+    /// Reads a list in parentheses of what an index sorts by. None if something in it isn't a column. It may be the list of
+    /// a primary key, which has rules of its own.
+    pub fn parts(&mut self, columns: &[Column], is_key: bool) -> Option<Vec<Sorted>>
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        if !matches!(self.part.kind, Kind::Open) {
+            return None;
+        }
+        let mut parts = Vec::new();
+        while matches!(self.part.kind, Kind::Open | Kind::Comma) {
+            self.advance();
+            parts.push(self.sorted(columns, is_key)?);
+        }
+        if is_key {
+            self.take(b"autoincrement");
+        }
+        if !matches!(self.part.kind, Kind::Close) {
+            return None;
+        }
+        self.advance();
+        Some(parts)
+    }
+
+    /// Reads one of them, with its collation and its direction. It may be in parentheses.
+    fn sorted(&mut self, columns: &[Column], is_key: bool) -> Option<Sorted>
+        ensures { self.new.sql ≡ self.old.sql }
+        ensures moves { self.old.part.start ≤ self.new.part.start }
+    {
+        let mut groups = 0u64;
+        while matches!(self.part.kind, Kind::Open) {
+            groups = groups.wrapping_add(1);
+            self.advance();
+        }
+        if !matches!(self.part.kind, Kind::Word | Kind::Quoted | Kind::Text) || self.is_any(&VALUES) {
+            return None;
+        }
+        let column = place_of(columns, &unquoted(self.text()))?;
+        let mut collation = copy(&columns[column].collation);
+        let is_text = matches!(self.part.kind, Kind::Text);
+        let mut has_collation = false;
+        self.advance();
+        loop {
+            if self.take(b"collate") {
+                // SQLite takes a text for a name. With a second collation it only does so in a primary key.
+                if is_text && has_collation && !is_key {
+                    return None;
+                }
+                has_collation = true;
+                collation = unquoted(self.text());
+                self.advance();
+            } else if groups > 0 && matches!(self.part.kind, Kind::Close) {
+                groups -= 1;
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        let is_descending = self.take(b"desc");
+        if !is_descending {
+            self.take(b"asc");
+        }
+        if groups > 0 || matches!(self.part.kind, Kind::Open) {
+            return None;
+        }
+        Some(Sorted { column, collation, is_descending })
+    }
+}
+
+/// Adds the index that a constraint needs, unless there is one that sorts by the same columns and collations.
+pub fn add(indexes: &mut Vec<Index>, parts: Vec<Sorted>, is_primary: bool) {
+    let mut place = 0;
+    while place < indexes.len() {
+        if is_alike(&indexes[place].parts, &parts) {
+            if is_primary {
+                indexes[place].is_primary = true;
+            }
+            return;
+        }
+        place += 1;
+    }
+    indexes.push(Index { parts, is_primary });
+}
+
+fn is_alike(one: &[Sorted], other: &[Sorted]) -> bool {
+    if one.len() != other.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < one.len() {
+        if !is_equal(&one[place], &other[place]) {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// Whether two columns are the same, whatever their directions are.
+fn is_equal(one: &Sorted, other: &Sorted) -> bool {
+    one.column == other.column && is_same(&one.collation, &other.collation)
+}
+
+/// These columns, without those that came before.
+pub fn without_repeats(parts: &[Sorted]) -> Vec<Sorted> {
+    let mut kept = Vec::new();
+    let mut place = 0;
+    while place < parts.len() {
+        let part = &parts[place];
+        if !has(&kept, part) {
+            kept.push(Sorted { column: part.column, collation: copy(&part.collation), is_descending: part.is_descending });
+        }
+        place += 1;
+    }
+    kept
+}
+
+fn has(parts: &[Sorted], wanted: &Sorted) -> bool {
+    let mut place = 0;
+    while place < parts.len() {
+        if is_equal(&parts[place], wanted) {
+            return true;
+        }
+        place += 1;
+    }
+    false
+}

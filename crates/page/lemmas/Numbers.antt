@@ -1,10 +1,10 @@
--- Numbers of two and four bytes, the highest first.
+-- Numbers of two and four bytes, the highest first, and the size of a record as a search skips it.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
 from Rattle.core.specs.Numbers.Bits use of_big_endian
-from Rattle.page.specs use number_at
-from RattleGenerated.Prelude use List, Some, [], drop, refl, take, ◌∷◌, ◌≡◌
+from Rattle.page.specs use after_size, number_at
+from RattleGenerated.Prelude use List, Some, [], drop, false, ltb, refl, take, true, ◌∷◌, ◌≡◌
 from native.List use get_elem?
 from std.Path use ap, sym, ◌∙◌
 
@@ -33,3 +33,15 @@ four_bytes bytes start a b c d first second third fourth =
     let three = from_place bytes (start + 2) (start + 3) c omega third in
     let four = from_place bytes (start + 3) (start + 4) d omega fourth in
     rw (one, two, three, four) omega
+
+pub size_ends : (bytes : List ℕ) (place byte : ℕ) → get_elem? bytes place ≡ Some byte → byte < 128
+    → after_size place (drop place bytes) ≡ Some (place + 1)
+size_ends bytes place byte found small =
+    let is_last : ltb byte 128 ≡ true = grind only small in
+    rw (from_place bytes place (place + 1) byte refl found, is_last) refl
+
+pub size_goes_on : (bytes : List ℕ) (place byte : ℕ) → get_elem? bytes place ≡ Some byte → 128 ≤ byte
+    → after_size place (drop place bytes) ≡ after_size (place + 1) (drop (place + 1) bytes)
+size_goes_on bytes place byte found large =
+    let not_last : ltb byte 128 ≡ false = grind only large in
+    rw (from_place bytes place (place + 1) byte refl found, not_last) refl

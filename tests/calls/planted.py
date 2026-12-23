@@ -16,6 +16,7 @@ REFUSED = "refused"
 ROWS, THREADS, LATE, NULLS = ["read-rows"], ["threads", "12000"], ["late-calls", "12000"], ["nulls"]
 TABLES, BESIDE = ["values", "5", "3000"], ["show", "5", "300"]
 OPEN_THREADS = ["threads", "12000", "DATABASE"]
+LOOKUPS = ["lookups", "5", "3000", "1000"]
 
 # A title, a file, the edit, and either REFUSED or the arguments of codec that have to notice it
 MISTAKES = [
@@ -42,6 +43,16 @@ MISTAKES = [
     ("a status that isn't returned", HEADER, "size_t path_size,\n  uint32_t *status);", "size_t path_size);", REFUSED),
     ("rows that are read without a database", HEADER, "sqlite4_rows *rows, sqlite4_database *database, size_t enough", "sqlite4_rows *rows, size_t enough", REFUSED),
     ("options of another size", HEADER, "uint32_t sqlite4_columns_options", "uint64_t sqlite4_columns_options", REFUSED),
+    ("the size of the orders isn't called so", HEADER, "orders, size_t orders_size);", "orders, size_t count);", REFUSED),
+    ("a rowid without a sign", HEADER, "sqlite4_database *database, int64_t rowid);", "sqlite4_database *database, uint64_t rowid);", REFUSED),
+    ("an index and its table that change places", HEADER, "uint32_t index,\n  uint32_t table, size_t columns", "uint32_t table,\n  uint32_t index, size_t columns", REFUSED),
+    ("a row that is read, but may not be changed", HEADER, "sqlite4_row_read(sqlite4_row *row", "sqlite4_row_read(const sqlite4_row *row", REFUSED),
+    ("a row in place of rows", HEADER, "sqlite4_rows_free(sqlite4_rows *", "sqlite4_rows_free(sqlite4_row *", REFUSED),
+    ("a result that is never NULL, it says", HEADER, "sqlite4_rows *SQLITE4_NULLABLE sqlite4_rows_found", "sqlite4_rows *sqlite4_rows_found", REFUSED),
+    ("bytes in place of numbers", HEADER, "const int64_t *sqlite4_columns_indexes", "const uint8_t *sqlite4_columns_indexes", REFUSED),
+    ("a search whose answer is lost", HEADER, "uint32_t sqlite4_rows_equal", "void sqlite4_rows_equal", REFUSED),
+    ("indexes without their number", HEADER, "sqlite4_columns_indexes(const sqlite4_columns *columns, size_t *count);", "sqlite4_columns_indexes(const sqlite4_columns *columns);", REFUSED),
+    ("a comparison that ends too early", RUNTIME, "int order = memcmp(REAL(a), REAL(b), size);", "int order = memcmp(REAL(a), REAL(b), size - (size > 3));", LOOKUPS),
     ("a read that begins at another place", RUNTIME, "rt_result(pread((int)file, REAL((ptr)to), rt_at_most(size), offset))",
      "rt_result(pread((int)file, REAL((ptr)to), rt_at_most(size), offset & 0xffff))", TABLES),
     ("the size of a file in the wrong place", RUNTIME, "PUT(i64, (ptr)to + 48, (i64)it.st_size);", "PUT(i64, (ptr)to + 56, (i64)it.st_size);", TABLES),
@@ -70,7 +81,9 @@ def run(program, words, databases):
     if words == ROWS:
         lines = subprocess.run([sys.executable, "tests/codec/cases.py", *words, "planted", "3000"], capture_output=True).stdout
         expected = subprocess.run([f"{SQLITE}/codec", *words], input=lines, capture_output=True).stdout
-    if words == TABLES:
+    if words in (TABLES, LOOKUPS):
+        if words == LOOKUPS:  # Only whole files have the same answers in each case.
+            databases = [name for it in databases if (it.parent / f"{it.name}.keys").exists() for name in (it, f"{it}.keys")]
         words = [*words, *databases]
         expected = subprocess.run([f"{SQLITE}/tables", *words], capture_output=True).stdout
     words = [str(databases[0]) if word == "DATABASE" else word for word in words]
@@ -87,8 +100,9 @@ def outcome(mistake, databases):
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         shutil.copytree("tools/translate", folder / "translate", ignore=shutil.ignore_patterns("__pycache__"))
-        (folder / "capi").mkdir()
+        (folder / "capi/src").mkdir(parents=True)
         shutil.copy("crates/capi/sqlite4.h", folder / "capi")
+        shutil.copy("crates/capi/src/lib.rt", folder / "capi/src")
         if name:
             text = (folder / name).read_text()
             if text.count(old) != 1:
@@ -108,11 +122,13 @@ def outcome(mistake, databases):
 
 def main():
     controls = [(f"no mistake: {' '.join(words)}", None, None, None, words)
-                for words in (ROWS, THREADS, LATE, NULLS, TABLES, BESIDE, OPEN_THREADS)]
+                for words in (ROWS, THREADS, LATE, NULLS, TABLES, LOOKUPS, BESIDE, OPEN_THREADS)]
     with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(5) as pool:
         subprocess.run([sys.executable, "-I", "tests/tables/databases.py", "made", folder, "planted", "1024", f"{SQLITE}/sqlite3"], check=True)
         databases = sorted(Path(folder).glob("*.db"))
         whole = [it for it in databases if "damaged" not in it.name]
+        for it in whole:
+            subprocess.run([f"{SQLITE}/tables", "keys", it, f"{it}.keys", "1000", "1"], check=True)
         results = list(pool.map(lambda it: outcome(it, whole + databases), controls + MISTAKES))
     wrong = 0
     for (title, *_, noticed_by), (how, why) in zip(controls + MISTAKES, results):

@@ -26,7 +26,7 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, macos-26-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
     defaults:
@@ -52,6 +52,11 @@ jobs:
       - run: dart format --output none --set-exit-if-changed hook lib test
       - run: dart analyze --fatal-infos hook lib test
       - run: dart test
+
+      - name: The tests notice mistakes in the Dart code
+        if: matrix.runner == 'ubuntu-latest'
+        working-directory: .
+        run: python3 tests/dart/planted.py
 
   android:
     name: Android ${{ matrix.api }}, ${{ matrix.target }}

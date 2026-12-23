@@ -1,0 +1,186 @@
+//! How the entries of an index stand to a key. SQLite's rules for that are in specs/Lib.antt.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod number;
+mod text;
+
+use btree::Wanted;
+use rowcodec::{Value, Values, read_to};
+use std::cmp::Ordering;
+
+ghost { from RattleOwnership.References use RefValue };
+
+/// Which texts are equal, and which one comes first.
+#[derive(Clone, Copy)]
+pub enum Collation {
+    /// Byte by byte
+    Binary,
+    /// The letters A to Z are the same as a to z.
+    NoCase,
+    /// Spaces at the end don't count.
+    RTrim,
+}
+
+/// How an index sorts one of its columns.
+#[derive(Clone, Copy)]
+pub struct Order {
+    pub collation: Collation,
+    pub is_descending: bool,
+}
+
+/// The values of the first columns of an index, which a search looks for.
+#[derive(Drop)]
+pub struct Key<'a> {
+    values: Vec<Value<'a>>,
+    orders: &'a [Order],
+}
+
+impl<'a> Key<'a> {
+    /// Takes the values of a record. None if it is damaged, or if it has more columns than there are orders.
+    pub fn new(given: &'a [u8], orders: &'a [Order]) -> Option<Key<'a>>
+        ensures {
+            elim result [
+              | None ↦ specs.wanted given.now orders.now ≡ None
+              | Some key ↦ (specs.wanted given.now orders.now ≡ Some key.values) × (key.orders ≡ orders)
+            ]
+        }
+    {
+        let mut values = Vec::new();
+        if !rowcodec::read(given, given.len(), &mut values) || values.len() > orders.len() {
+            return None;
+        }
+        Some(Key { values, orders })
+    }
+
+    /// The same, or a key without columns if the record makes none.
+    pub fn of(given: &'a [u8], orders: &'a [Order]) -> Key<'a>
+        ensures { specs.order result.orders.now result.values ≡ specs.order_for given.now orders.now }
+    {
+        match Key::new(given, orders) {
+            Some(key) => key,
+            None => Key::empty(),
+        }
+    }
+
+    /// A key without columns, which every entry equals.
+    pub fn empty() -> Key<'a>
+        ensures { (result.values ≡ []) × (result.orders.now ≡ []) }
+    {
+        Key { values: Vec::new(), orders: &[] }
+    }
+
+    /// How a value of an entry stands to this column of the key.
+    #[inline]
+    fn part(&self, column: usize, value: Value<'_>) -> Ordering
+        requires { column < length self.now.values }
+        ensures { result ≡ specs.part self.now.orders.now self.now.values column value }
+    {
+        let order = if column < self.orders.len() {
+            self.orders[column]
+        } else {
+            Order { collation: Collation::Binary, is_descending: false }
+        };
+        let stands = compare(value, self.values[column], order.collation);
+        if order.is_descending { stands.reverse() } else { stands }
+    }
+}
+
+impl<'a> Wanted for Key<'a> {
+    ghost order = { λ it. specs.order it.orders.now it.values };
+
+    #[inline]
+    fn compare(&self, entry: &[u8]) -> Option<Ordering> {
+        let mut compared = Compared { key: self, column: 0, stands: Ordering::Equal };
+        let count = read_to(entry, self.values.len(), &mut compared)?;
+        if count < self.values.len() && compared.stands.is_eq() {
+            return None;
+        }
+        Some(compared.stands)
+    }
+}
+
+/// Takes the values of an entry, and compares each with the key's as long as there is no difference.
+#[derive(Drop)]
+struct Compared<'k, 'a> {
+    key: &'k Key<'a>,
+    column: usize,
+    stands: Ordering,
+}
+
+impl<'k, 'a, 'b> Values<'b> for Compared<'k, 'a> {
+    ghost has = {
+        λ it row.
+          (it.column ≡ min (length row) (length it.key.now.values))
+          × (it.stands ≡ specs.stands (specs.part it.key.now.orders.now it.key.now.values) 0 row)
+    };
+    ghost Fixed = { RefValue types.Key };
+    ghost fixed = { λ it. it.key };
+
+    #[inline]
+    fn add(&mut self, value: Value<'b>) {
+        if self.column < self.key.values.len() {
+            if self.stands.is_eq() {
+                self.stands = self.key.part(self.column, value);
+            }
+            self.column += 1;
+        }
+    }
+}
+
+/// How a value stands to another one.
+#[inline]
+pub fn compare(left: Value<'_>, right: Value<'_>, collation: Collation) -> Ordering
+    ensures { result ≡ specs.value_cmp collation left right }
+{
+    match (left, right) {
+        (Value::Integer(left), Value::Integer(right)) => left.cmp(&right),
+        (Value::Text(left), Value::Text(right)) => text::compare(left, right, collation),
+        (Value::Real(left), Value::Real(right)) => number::compare_reals(left, right),
+        (Value::Integer(left), Value::Real(right)) => number::compare_with_real(left, right),
+        (Value::Real(left), Value::Integer(right)) => number::compare_with_real(right, left).reverse(),
+        (Value::Blob(left), Value::Blob(right)) => left.cmp(right),
+        (left, right) => class(left).cmp(&class(right)),
+    }
+}
+
+fn class(value: Value<'_>) -> u32
+    ensures { result ≡ specs.class value }
+{
+    match value {
+        Value::Null => 0,
+        Value::Integer(_) | Value::Real(_) => 1,
+        Value::Text(_) => 2,
+        Value::Blob(_) => 3,
+    }
+}
+
+/// The rowid that an entry of an index leads to. None if the entry is damaged.
+pub fn rowid(entry: &[u8]) -> Option<i64>
+    ensures { result ≡ specs.rowid_of entry.now }
+{
+    let mut last = Last { integer: None };
+    read_to(entry, entry.len(), &mut last)?;
+    last.integer
+}
+
+/// Takes values, and keeps the last one if it is an integer.
+#[derive(Drop)]
+struct Last {
+    integer: Option<i64>,
+}
+
+impl<'a> Values<'a> for Last {
+    ghost has = { λ it row. it.integer ≡ specs.last_integer None row };
+    ghost Fixed = { ⊤ };
+    ghost fixed = { λ _. tt };
+
+    #[inline]
+    fn add(&mut self, value: Value<'a>) {
+        self.integer = match value {
+            Value::Integer(number) => Some(number),
+            _ => None,
+        };
+    }
+}

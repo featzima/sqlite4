@@ -1,13 +1,16 @@
--- The rows of a table in a file with a given content.
+-- The rows of a table and the entries of an index, in a file with a given content.
 
 pub mod Lemmas
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
-from Rattle.btree.specs use Rows, damaged, left, row, table, whole
+from Rattle.btree.specs use
+    AreSorted, IsSame, IsTable, Rows, damaged, left_in as left_on, lowest, record_at, row, whole, whole_tree
 from Rattle.btree.types use Damaged, End, Failed, Step, Row as AtRow, scan-Scan as Scan
-from Rattle.database.types use Row
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from Rattle.database.types use Entries, From, Row, Through, cursor-Cursor as Cursor
+from Rattle.keys.specs use rowid_of
 from Rattle.page.specs use number_at
 from Rattle.page.types use Layout, Problem
-from RattleGenerated.Prelude use Err, List, Ok, Result, [], ⊤, ◌++◌, ◌∷◌, ◌≡◌
+from RattleGenerated.Prelude use Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, true, ⊤, ◌++◌, ◌∷◌, ◌≡◌
 
 pub from Rattle.btree.specs use Gives
 pub from Rattle.pager.specs use disk, layout_of
@@ -16,18 +19,23 @@ pub from Rattle.pager.specs use disk, layout_of
 abbrev pub header_number : (disk : ℕ → List ℕ) → (which : ℕ) → ℕ
 header_number disk which = number_at 4 (36 + 4 * which) (disk 1)
 
--- What the reference finds. A file that is no database has no table.
-abbrev pub rows_in : (content : List ℕ) (root : ℕ) → Rows
-rows_in content root =
+-- What the reference finds in the tree with this root. A file that is no database has none.
+abbrev pub tree_in : (content : List ℕ) (is_index : Bool) (root : ℕ) → Rows
+tree_in content is_index root =
     elim (layout_of content) [
-      | Ok layout ↦ table layout (disk layout.page_size content) root
+      | Ok layout ↦ whole_tree layout (disk layout.page_size content) is_index root
       | Err _ ↦ damaged
     ]
 
+abbrev pub rows_in : (content : List ℕ) (root : ℕ) → Rows
+rows_in content root = tree_in content false root
+
+abbrev pub entries_in : (content : List ℕ) (root : ℕ) → Rows
+entries_in content root = tree_in content true root
+
 -- What a scan still has to give.
 abbrev pub left_in : (content : List ℕ) → Scan → Rows
-left_in content scan =
-    left scan.layout (disk scan.layout.page_size content) scan.root scan.has_begun scan.places
+left_in content scan = left_on (disk scan.layout.page_size content) scan
 
 abbrev pub then_rows : List Row → Rows → Rows
 then_rows [] rest = rest
@@ -39,3 +47,104 @@ HasRead rows old new End = (added : List Row) × (new ≡ old ++ added) × (rows
 HasRead rows old new Damaged = (added : List Row) × (new ≡ old ++ added) × (rows ≡ then_rows added damaged)
 HasRead _ _ _ Failed = ⊤
 HasRead _ _ _ (AtRow _) = ⊥
+
+-- ---- Rows that are looked up
+
+-- All that a scan goes through, from its start.
+abbrev pub all_in : (content : List ℕ) → Scan → Rows
+all_in content scan = whole_tree scan.layout (disk scan.layout.page_size content) scan.is_index scan.root
+
+-- Whether a scan goes through a table that is in order.
+abbrev pub IsGood : (content : List ℕ) → Scan → Type 0
+IsGood content scan = IsTable scan.layout (disk scan.layout.page_size content) scan.root
+
+-- Whether the tree with this root is a table in order.
+abbrev pub IsGoodTable : (content : List ℕ) → (root : ℕ) → Type 0
+IsGoodTable content root =
+    elim (layout_of content) [ Ok layout ↦ IsTable layout (disk layout.page_size content) root | Err _ ↦ ⊥ ]
+
+-- The first entries, as long as they equal a key. A lower one must not come after the start of a search.
+abbrev pub equal : (order : List ℕ → Option Ordering) → Rows → Rows
+equal _ whole = whole
+equal _ damaged = damaged
+equal order (row rowid entry rest) =
+    elim (order entry) [
+      | None ↦ damaged
+      | Some it ↦ elim it [ Less ↦ damaged | Equal ↦ row rowid entry (equal order rest) | Greater ↦ whole ]
+    ]
+
+-- All entries that equal a key, wherever they are.
+abbrev pub all_equal : (order : List ℕ → Option Ordering) → Rows → Rows
+all_equal _ whole = whole
+all_equal _ damaged = damaged
+all_equal order (row rowid entry rest) =
+    elim (order entry) [
+      | None ↦ damaged
+      | Some it ↦
+        elim it [ Less ↦ all_equal order rest | Equal ↦ row rowid entry (all_equal order rest) | Greater ↦ all_equal order rest ]
+    ]
+
+-- The rows of a table that these entries lead to. An entry without a row is damaged.
+abbrev pub led_to : (table : Rows) → (entries : Rows) → Rows
+led_to _ whole = whole
+led_to _ damaged = damaged
+led_to table (row _ entry rest) =
+    elim (rowid_of entry) [
+      | None ↦ damaged
+      | Some rowid ↦
+        elim (record_at rowid table) [ None ↦ damaged | Some bytes ↦ row rowid bytes (led_to table rest) ]
+    ]
+
+-- What a cursor still has to give. `order` says how an entry stands to the key that the cursor looks for.
+abbrev pub rows_left : (content : List ℕ) → (order : List ℕ → Option Ordering) → Cursor → Rows
+rows_left content _ (From scan) = left_in content scan
+rows_left content order (Entries scan) = equal order (left_in content scan)
+rows_left content order (Through scan table _) = led_to (all_in content table) (equal order (left_in content scan))
+
+-- Whether a scan is one of the tree with this root, in a database with this layout.
+abbrev pub IsOf : Layout → (is_index : Bool) → (root : ℕ) → Scan → Type 0
+IsOf layout is_index root scan = (scan.layout ≡ layout) × (scan.is_index ≡ is_index) × (scan.root ≡ root)
+
+-- Whether two cursors go through the same trees.
+abbrev pub IsAlike : (old new : Cursor) → Type 0
+IsAlike (From old) (From new) = IsSame old new
+IsAlike (From _) (Entries _) = ⊥
+IsAlike (From _) (Through _ _ _) = ⊥
+IsAlike (Entries _) (From _) = ⊥
+IsAlike (Entries old) (Entries new) = IsSame old new
+IsAlike (Entries _) (Through _ _ _) = ⊥
+IsAlike (Through _ _ _) (From _) = ⊥
+IsAlike (Through _ _ _) (Entries _) = ⊥
+IsAlike (Through old table _) (Through new other _) = IsSame old new × IsSame table other
+
+-- What it takes for granted, if it looks up rows in a table.
+abbrev pub Trusts : (content : List ℕ) → Cursor → Type 0
+Trusts _ (From _) = ⊤
+Trusts _ (Entries _) = ⊤
+Trusts content (Through _ table _) = IsGood content table
+
+-- What a full scan finds for a key: all entries of the index that equal it, or the rows that these lead to.
+abbrev pub rows_for : (content : List ℕ) → (order : List ℕ → Option Ordering) → Cursor → Rows
+rows_for content _ (From scan) = all_in content scan
+rows_for content order (Entries scan) = all_equal order (all_in content scan)
+rows_for content order (Through scan table _) = led_to (all_in content table) (all_equal order (all_in content scan))
+
+-- The same by the roots of the index and of the table. The root 0 stands for no table, since no page has this number.
+abbrev pub found_in : (content : List ℕ) → (order : List ℕ → Option Ordering) → (index table : ℕ) → Rows
+found_in content order index table =
+    cond (eqb table 0) (all_equal order (entries_in content index))
+      (led_to (rows_in content table) (all_equal order (entries_in content index)))
+
+-- Whether the entries that it searches are sorted for this key.
+abbrev pub IsSorted : (content : List ℕ) → (order : List ℕ → Option Ordering) → Cursor → Type 0
+IsSorted _ _ (From _) = ⊤
+IsSorted content order (Entries scan) = AreSorted order lowest (all_in content scan)
+IsSorted content order (Through scan _ _) = AreSorted order lowest (all_in content scan)
+
+-- What a search says: the cursor now has just the rows that a full scan finds. If a page can't be read, it says nothing.
+abbrev pub HasFound : Option Step → (left found : Rows) → Type 0
+HasFound None left found = left ≡ found
+HasFound (Some Failed) _ _ = ⊤
+HasFound (Some Damaged) _ _ = ⊥
+HasFound (Some End) _ _ = ⊥
+HasFound (Some (AtRow _)) _ _ = ⊥

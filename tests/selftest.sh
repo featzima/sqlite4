@@ -28,6 +28,8 @@ caught "one wrong line for each command of codec" "100000 lines compared, 4 of 4
   tests/codec/run.sh tests/codec/planted.sh "$sqlite/codec" 1
 caught "one wrong line for each 200 databases" "28 of 28 parts differ" \
   tests/tables/run.sh records tests/tables/planted.sh "$sqlite/tables" "$sqlite/sqlite3"
+caught "one wrong line in fifty about lookups" "22 of 22 parts have a wrong answer" \
+  env LOOKUPS=100 EVERY=50 tests/tables/run.sh lookups tests/tables/planted.sh "$sqlite/tables" "$sqlite/sqlite3"
 for kind in tokens columns; do
   caught "one wrong line in the $kind of many texts" "4 of 4 parts differ" \
     env JOBS=3 tests/sql/run.sh $kind tests/sql/planted.sh "$sqlite/sql" 1 1000

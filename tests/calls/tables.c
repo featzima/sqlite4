@@ -1,5 +1,5 @@
-/* The commands `values`, `show` and `time-values` of tests/tables/sqlite.c, done through the C interface, and `columns` of
-** tests/sql/sqlite.c, but that one takes the texts that SQLite stored.
+/* The commands `values`, `show`, `lookups`, `show-lookups`, `time-values` and `time-lookups` of tests/tables/sqlite.c, done
+** through the C interface, and `columns` of tests/sql/sqlite.c, but that one takes the texts that SQLite stored.
 **
 ** It gives as many rows at once as fit in ENOUGH bytes. That must not make a difference, so SQLite's side ignores it.
 */
@@ -79,6 +79,7 @@ static void tables(const char *path, int show, size_t columns, size_t enough){
   uint32_t status, i;
   sqlite4_database *database = open_database(path, &status);
   unsigned root, last;
+  int is_index;
   name = name ? name+1 : path;
   if( database==0 ){
     fprintf(out, "%s: %s\n", name, why(status));
@@ -89,8 +90,8 @@ static void tables(const char *path, int show, size_t columns, size_t enough){
   putc('\n', out);
   if( sqlite4_database_number(database, 16)!=-1 ) fail("the header has too many numbers");
   last = last_root(path);
-  for(root=0; root<=last; root++){
-    sqlite4_rows *rows = sqlite4_rows_new(database, root, columns);
+  for(root=0; root<=last; root++) for(is_index=0; is_index<2; is_index++){
+    sqlite4_rows *rows = is_index ? sqlite4_rows_entries(database, root, columns) : sqlite4_rows_new(database, root, columns);
     Answer answer;
     size_t count, size;
     sqlite4_rows_numbers(rows, &count);
@@ -111,10 +112,30 @@ static void tables(const char *path, int show, size_t columns, size_t enough){
   sqlite4_database_free(database);
 }
 
+/* Counts the rows that were read last, and adds up what they hold. */
+static void add_up(const sqlite4_rows *rows, size_t columns, uint64_t *rows_read, uint64_t *total){
+  size_t count, size, i, k, wide = 2*(columns+2);
+  const int64_t *numbers = sqlite4_rows_numbers(rows, &count);
+  const uint8_t *bytes = sqlite4_rows_bytes(rows, &size);
+  uint64_t sum = 0;
+  for(i=0; i<count; i+=wide){
+    sum += (uint64_t)numbers[i+1];
+    for(k=2; k<wide-2; k+=2){
+      uint64_t length = (uint64_t)numbers[i+k]>>3, number = (uint64_t)numbers[i+k+1];
+      switch( numbers[i+k]&7 ){
+        case SQLITE4_INTEGER: case SQLITE4_REAL: sum += number; break;
+        case SQLITE4_NULL: sum += 1; break;
+        default: sum += length + (length ? bytes[number+length-1] : 0);
+      }
+    }
+  }
+  *rows_read += count/wide;
+  *total += sum;
+}
+
 /* Opens a file and reads one of its tables, many times. */
 static void time_values(const char *path, unsigned root, int times, size_t columns, size_t enough){
   uint64_t rows_read = 0, sum = 0;
-  size_t wide = 2*(columns+2);
   while( times-- ){
     uint32_t status;
     sqlite4_database *database = open_database(path, &status);
@@ -122,24 +143,8 @@ static void time_values(const char *path, unsigned root, int times, size_t colum
     if( database==0 ) fail(why(status));
     rows = sqlite4_rows_new(database, root, columns);
     do{
-      size_t count, size, i, k;
-      const int64_t *numbers;
-      const uint8_t *bytes;
       status = sqlite4_rows_read(rows, database, enough);
-      numbers = sqlite4_rows_numbers(rows, &count);
-      bytes = sqlite4_rows_bytes(rows, &size);
-      for(i=0; i<count; i+=wide){
-        rows_read++;
-        sum += (uint64_t)numbers[i+1];
-        for(k=2; k<wide-2; k+=2){
-          uint64_t length = (uint64_t)numbers[i+k]>>3, number = (uint64_t)numbers[i+k+1];
-          switch( numbers[i+k]&7 ){
-            case SQLITE4_INTEGER: case SQLITE4_REAL: sum += number; break;
-            case SQLITE4_NULL: sum += 1; break;
-            default: sum += length + (length ? bytes[number+length-1] : 0);
-          }
-        }
-      }
+      add_up(rows, columns, &rows_read, &sum);
     }while( status==SQLITE4_ROW );
     if( status!=SQLITE4_DONE ) fail(why(status));
     sqlite4_rows_free(rows);
@@ -148,11 +153,154 @@ static void time_values(const char *path, unsigned root, int times, size_t colum
   fprintf(out, "%llu %llu\n", (unsigned long long)rows_read, (unsigned long long)sum);
 }
 
-/* Says what the library reads in each text of a file. A copy with nothing behind it shows if it reads on. */
+/* ---- Lookups */
+
+/* Rows that were made before, since many lookups can use the same ones. */
+typedef struct Finder { Lookup it; sqlite4_rows *rows; struct Finder *next; } Finder;
+
+static sqlite4_rows *prepare(Finder **finders, const sqlite4_database *database, const Lookup *it, size_t columns){
+  Finder *one;
+  for(one=*finders; one; one=one->next){
+    if( one->it.by_rowid==it->by_rowid && one->it.table==it->table && one->it.index==it->index
+     && one->it.orders_size==it->orders_size && memcmp(one->it.orders, it->orders, it->orders_size)==0 ) return one->rows;
+  }
+  one = malloc(sizeof *one);
+  one->it = *it;
+  if( it->by_rowid ) one->it.orders = (const uint8_t*)"";
+  one->rows = it->by_rowid ? sqlite4_rows_new(database, it->table, columns)
+    : sqlite4_rows_found(database, it->index, it->table, columns, it->orders, it->orders_size);
+  if( one->rows==0 ) fail("no such order");
+  one->next = *finders;
+  *finders = one;
+  return one->rows;
+}
+
+static void drop_finders(Finder *finders){
+  while( finders ){
+    Finder *one = finders;
+    finders = one->next;
+    sqlite4_rows_free(one->rows);
+    free(one);
+  }
+}
+
+static void no_rows_yet(const sqlite4_rows *rows){
+  size_t count, size;
+  sqlite4_rows_numbers(rows, &count);
+  sqlite4_rows_bytes(rows, &size);
+  if( count!=0 || size!=0 ) fail("a search leaves the last rows");
+}
+
+static void look_up(const char *path, const char *keys, size_t columns, size_t enough, long together, int show){
+  uint32_t status;
+  sqlite4_database *database = open_database(path, &status);
+  Finder *finders = 0;
+  size_t size;
+  uint8_t *all = load_file(keys, &size);
+  const uint8_t *z = all;
+  long number, count = count_lookups(all, size);
+  Answer answer;
+  fprintf(out, "%s:", strrchr(path, '/') ? strrchr(path, '/')+1 : path);
+  if( database==0 ){ fprintf(out, " %s", why(status)); count = 0; }
+  putc('\n', out);
+  for(number=0; number<count; number++){
+    Lookup it;
+    sqlite4_rows *rows;
+    uint32_t found;
+    z = next_lookup(z, &it);
+    rows = prepare(&finders, database, &it, columns);
+    begin_lookup(&answer, number, together, show);
+    if( it.by_rowid ){
+      /* The next row, whether it has this rowid or a larger one */
+      found = sqlite4_rows_from(rows, database, it.rowid);
+      no_rows_yet(rows);
+      status = sqlite4_rows_read(rows, database, 0);
+      take_rows(&answer, rows, columns, 0, status);
+      if( found!=SQLITE4_ROW && found!=SQLITE4_DONE && found!=status ) fail("damage is forgotten");
+      if( status==SQLITE4_ROW ) status = SQLITE4_DONE;
+    }else{
+      /* The key is a copy with nothing behind it, and it goes away before the rows are read. */
+      uint8_t *key = malloc(it.key_size);
+      memcpy(key, it.key, it.key_size);
+      found = sqlite4_rows_equal(rows, database, key, it.key_size);
+      free(key);
+      no_rows_yet(rows);
+      do{
+        status = sqlite4_rows_read(rows, database, enough);
+        take_rows(&answer, rows, columns, enough, status);
+      }while( status==SQLITE4_ROW );
+      if( found!=SQLITE4_ROW && found!=status ) fail("damage is forgotten");
+    }
+    end_lookup(&answer, number, count-1, together, it.by_rowid && found==SQLITE4_ROW, why(status), 1);
+  }
+  drop_finders(finders);
+  sqlite4_database_free(database);
+  free(all);
+}
+
+/* Opens a file and looks up all of the keys, many times. */
+static void time_lookups(const char *path, const char *keys, int times, size_t columns){
+  uint32_t status;
+  sqlite4_database *database = open_database(path, &status);
+  Finder *finders = 0;
+  size_t size;
+  uint8_t *all = load_file(keys, &size);
+  uint64_t rows_read = 0, sum = 0;
+  if( database==0 ) fail(why(status));
+  while( times-- ){
+    const uint8_t *z = all;
+    while( z<all+size ){
+      Lookup it;
+      sqlite4_rows *rows;
+      z = next_lookup(z, &it);
+      rows = prepare(&finders, database, &it, columns);
+      if( it.by_rowid ){
+        status = sqlite4_rows_from(rows, database, it.rowid);
+        if( status==SQLITE4_DONE ) continue;
+        if( status!=SQLITE4_ROW ) fail(why(status));
+        status = sqlite4_rows_read(rows, database, 0);
+        add_up(rows, columns, &rows_read, &sum);
+        if( status==SQLITE4_ROW ) status = SQLITE4_DONE;
+      }else{
+        if( sqlite4_rows_equal(rows, database, it.key, it.key_size)!=SQLITE4_ROW ) fail("a search failed");
+        do{
+          status = sqlite4_rows_read(rows, database, 65536);
+          add_up(rows, columns, &rows_read, &sum);
+        }while( status==SQLITE4_ROW );
+      }
+      if( status!=SQLITE4_DONE ) fail(why(status));
+    }
+  }
+  drop_finders(finders);
+  sqlite4_database_free(database);
+  free(all);
+  fprintf(out, "%llu %llu\n", (unsigned long long)rows_read, (unsigned long long)sum);
+}
+
+/* ---- What a CREATE TABLE says */
+
+/* Prints the indexes whose numbers start at this place. Gives the place behind them. */
+static size_t print_indexes(const sqlite4_columns *it, size_t place, int has_rowids){
+  size_t count;
+  const int64_t *numbers = sqlite4_columns_indexes(it, &count);
+  if( place>count ) fail("numbers of indexes got lost");
+  while( place<count ){
+    size_t end = place+1+(size_t)(numbers[place]>>1);
+    if( numbers[place]<2 || end>count ) fail("an index isn't whole");
+    begin_index((numbers[place]&1) && !has_rowids);
+    while( ++place<end ) print_sorted((int)(numbers[place]>>3), (int)(numbers[place]>>1)&3, (int)numbers[place]&1);
+    end_index();
+  }
+  return place;
+}
+
+/* Says what the library reads in each text of a file: a table, or an index of the table before. A copy with nothing behind it
+** shows if it reads on. */
 static void columns(const char *path){
   FILE *file = fopen(path, "rb");
   char *all;
-  size_t size, start, length;
+  size_t size, start, length, indexes = 0;
+  sqlite4_columns *table = 0;
   if( file==0 || fseek(file, 0, SEEK_END)!=0 ) fail("can't read a file");
   size = (size_t)ftell(file);
   rewind(file);
@@ -170,8 +318,18 @@ static void columns(const char *path){
     copy = malloc(length ? length : 1);
     memcpy(copy, all+start, length);
     it = sqlite4_columns_new(copy, length);
+    if( it==0 ){
+      /* sqlite4_columns_add_index may move the numbers, but it leaves the columns alone. */
+      if( length<8 || (copy[7]|32)=='t' || (copy[7]|32)=='v' || table==0 ) printf("no table");
+      else if( sqlite4_columns_add_index(table, copy, length) ) indexes = print_indexes(table, indexes, !(sqlite4_columns_options(table)&1));
+      else printf("no index");
+      putchar('\n');
+      free(copy);
+      continue;
+    }
     free(copy);
-    if( it==0 ){ puts("no table"); continue; }
+    sqlite4_columns_free(table);
+    table = it;
     numbers = sqlite4_columns_numbers(it, &count);
     bytes = sqlite4_columns_bytes(it, &bytes_size);
     if( count%12!=0 ) fail("a column isn't whole");
@@ -189,10 +347,11 @@ static void columns(const char *path){
       }
       print_column(part[0], sizes[0], part[1], sizes[1], (int)numbers[i+5], (int)numbers[i+7], (int)numbers[i+9], part[2], sizes[2]);
     }
-    putchar('\n');
     if( before!=bytes_size ) fail("bytes that no value has");
-    sqlite4_columns_free(it);
+    indexes = print_indexes(it, 0, !(sqlite4_columns_options(it)&1));
+    putchar('\n');
   }
+  sqlite4_columns_free(table);
   free(all);
 }
 
@@ -219,6 +378,15 @@ int run_on_tables(int argc, char **argv){
   out = stdout;
   if( argc>4 && (show || strcmp(argv[1], "values")==0) ){
     for(i=4; i<argc; i++) tables(argv[i], show, strtoul(argv[2], 0, 10), strtoul(argv[3], 0, 10));
+    return 1;
+  }
+  show = strcmp(argv[1], "show-lookups")==0;
+  if( argc>6 && argc%2==1 && (show || strcmp(argv[1], "lookups")==0) ){
+    for(i=5; i<argc; i+=2) look_up(argv[i], argv[i+1], strtoul(argv[2], 0, 10), strtoul(argv[3], 0, 10), atol(argv[4]), show);
+    return 1;
+  }
+  if( argc==6 && strcmp(argv[1], "time-lookups")==0 ){
+    time_lookups(argv[2], argv[3], atoi(argv[4]), strtoul(argv[5], 0, 10));
     return 1;
   }
   if( argc==3 && strcmp(argv[1], "columns")==0 ){

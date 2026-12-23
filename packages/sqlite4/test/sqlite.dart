@@ -38,21 +38,22 @@ String make(String sql) {
 
 String quoted(String name) => '"${name.replaceAll('"', '""')}"';
 
-/// All rows of a table as SQLite reads them, with the rowid in front of each.
-List<List<Object?>> rowsOf(String path, String table, List<String> columns) {
+/// All rows of a table as SQLite reads them, with the rowid in front of each if the table has them.
+List<List<Object?>> rowsOf(String path, String table, List<String> columns, {bool hasRowids = true}) {
   final values = [
     for (final column in columns.map(quoted))
       "substr(typeof($column), 1, 1) || CASE typeof($column) WHEN 'text' THEN hex($column) WHEN 'blob' THEN hex($column) "
           "WHEN 'real' THEN quote($column) WHEN 'null' THEN '' ELSE $column END",
   ];
   final encoding = run(path, 'PRAGMA encoding;').trim();
-  final said = run(path, '.mode list\nSELECT ${['rowid', ...values].join(', ')} FROM ${quoted(table)} ORDER BY rowid;');
+  final said = run(
+    path,
+    '.mode list\nSELECT ${[if (hasRowids) "'i' || rowid", ...values].join(', ')} FROM ${quoted(table)}'
+    '${hasRowids ? ' ORDER BY rowid' : ''};',
+  );
   return [
     for (final line in const LineSplitter().convert(said))
-      switch (line.split('|')) {
-        [final rowid, ...final rest] => [int.parse(rowid), for (final value in rest) _value(value, encoding)],
-        _ => throw StateError(line),
-      },
+      [for (final value in line.split('|')) _value(value, encoding)],
   ];
 }
 

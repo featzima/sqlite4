@@ -1,0 +1,42 @@
+//! What a search reads of a table's cell.
+
+use crate::{Layout, Node, pointer};
+
+/// The rowid in a cell. On a page with children, that isn't a row, but the largest rowid under the child before it.
+#[inline]
+pub fn key(layout: &Layout, node: &Node, bytes: &[u8], index: usize) -> Option<i64>
+    requires { length bytes.now ≡ layout.now.page_size }
+    requires index { node.now.places + 2 * index + 2 ≤ layout.now.page_size }
+    ensures { result ≡ specs.key layout.now node.now bytes.now index }
+{
+    let place = pointer(layout, node, bytes, index);
+    let start = if node.is_leaf {
+        after_size(bytes, place)?
+    } else {
+        if place + 4 > bytes.len() {
+            return None;
+        }
+        place + 4
+    };
+    match varint::read(&bytes[start..]) {
+        Some((rowid, _)) => Some(rowid.cast_signed()),
+        None => None,
+    }
+}
+
+/// Where the size of a record ends that starts here. None if the page ends earlier.
+#[inline]
+fn after_size(bytes: &[u8], start: usize) -> Option<usize>
+    requires { start ≤ length bytes.now }
+    ensures { result ≡ specs.after_size start (drop start bytes.now) }
+    ensures fits { (place : ℕ) → result ≡ Some place → place ≤ length bytes.now }
+{
+    let mut place = start;
+    while place < bytes.len() {
+        if bytes[place] < 128 {
+            return Some(place + 1);
+        }
+        place += 1;
+    }
+    None
+}

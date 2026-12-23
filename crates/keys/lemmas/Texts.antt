@@ -1,0 +1,119 @@
+-- Texts as their collations see them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Traits.Cmp use Equal, Less, Greater, Ordering, and_then, nat_cmp, text_cmp
+from Rattle.keys.specs use lower, lowered, trimmed, unless_space
+from RattleGenerated.Prelude use List, [], cond, eqb, false, length, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌≢◌
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- Spaces at the end
+
+pub trimmed_space : (text : List ℕ) → trimmed (text ++ [ 32 ]) ≡ trimmed text
+trimmed_space [] = refl
+trimmed_space (letter ∷ text) = ap (unless_space letter) (trimmed_space text)
+
+unless_some : (letter : ℕ) (text : List ℕ) (last : ℕ) → unless_space letter (text ++ [ last ]) ≡ letter ∷ text ++ [ last ]
+unless_some letter [] last = refl
+unless_some letter (next ∷ text) last = refl
+
+pub trimmed_other : (text : List ℕ) (last : ℕ) → last ≢ 32 → trimmed (text ++ [ last ]) ≡ text ++ [ last ]
+trimmed_other [] last other =
+    let is : eqb last 32 ≡ false = grind only (other) in
+    rw is refl
+trimmed_other (letter ∷ text) last other = ap (unless_space letter) (trimmed_other text last other) ∙ unless_some letter text last
+
+-- ---- Letters
+
+then_equal : (order : Ordering) → and_then order Equal ≡ order
+then_equal Less = refl
+then_equal Equal = refl
+then_equal Greater = refl
+
+lower_none : (letter : ℕ) → lower letter ≡ 0 → letter ≡ 0
+lower_none letter none = grind only (none)
+
+lower_some : (letter : ℕ) → lower letter ≢ 0 → letter ≢ 0
+lower_some letter some none = some (rw none refl)
+
+-- What a text looks like from a letter on, with its whole length at the end
+abbrev pub seen : (text : List ℕ) (size : ℕ) → List ℕ
+seen text size = lowered text ++ [ 0, size ]
+
+seen_letter : (letter : ℕ) (text : List ℕ) (size : ℕ) → letter ≢ 0 → seen (letter ∷ text) size ≡ lower letter ∷ seen text size
+seen_letter letter text size some =
+    let is : eqb letter 0 ≡ false = grind only (some) in
+    rw is refl
+
+seen_zero : (letter : ℕ) (text : List ℕ) (size : ℕ) → letter ≡ 0 → seen (letter ∷ text) size ≡ [ 0, size ]
+seen_zero letter text size none =
+    let is : eqb letter 0 ≡ true = grind only (none) in
+    rw is refl
+
+same_numbers : (n : ℕ) → nat_cmp n n ≡ Equal
+same_numbers n = grind
+
+sizes_decide : (a b : ℕ) → text_cmp [ 0, a ] [ 0, b ] ≡ nat_cmp a b
+sizes_decide a b = then_equal (nat_cmp a b)
+
+-- Two letters that are the same and aren't zero make no difference.
+pub same_letter : (a b : ℕ) (left right : List ℕ) (m n : ℕ) → lower a ≡ lower b → lower a ≢ 0
+    → text_cmp (seen (a ∷ left) m) (seen (b ∷ right) n) ≡ text_cmp (seen left m) (seen right n)
+same_letter a b left right m n same some =
+    rw (seen_letter a left m (lower_some a some), seen_letter b right n (lower_some b (λ none. some (same ∙ none))), same,
+        same_numbers (lower b)) refl
+
+-- Two different letters decide.
+decided : (order rest : Ordering) → order ≢ Equal → and_then order rest ≡ order
+decided Less rest other = refl
+decided Equal rest other = absurd (other refl)
+decided Greater rest other = refl
+
+unequal : (a b : ℕ) → a ≢ b → nat_cmp a b ≢ Equal
+unequal a b other same = grind only (other, same)
+
+-- A text that ends counts as if it had a zero there.
+abbrev pub first : List ℕ → ℕ
+first [] = 0
+first (letter ∷ _) = letter
+
+abbrev pub others : List ℕ → List ℕ
+others [] = []
+others (letter ∷ rest) = rest
+
+starts : (letter : ℕ) (text : List ℕ) (size : ℕ) → (rest : List ℕ) × (seen (letter ∷ text) size ≡ lower letter ∷ rest)
+starts zero text size = ([ size ], refl)
+starts (suc n) text size = (seen text size, seen_letter (suc n) text size (λ none. absurd (omega only (none))))
+
+pub other_letter : (a b : ℕ) (left right : List ℕ) (m n : ℕ) → lower a ≢ lower b
+    → text_cmp (seen (a ∷ left) m) (seen (b ∷ right) n) ≡ nat_cmp (lower a) (lower b)
+other_letter a b left right m n other =
+    let (rest_a, is_a) = starts a left m in
+    let (rest_b, is_b) = starts b right n in
+    rw (is_a, is_b) (decided (nat_cmp (lower a) (lower b)) (text_cmp rest_a rest_b) (unequal (lower a) (lower b) other))
+
+-- Two zeros leave it to the lengths.
+pub both_zero : (a b : ℕ) (left right : List ℕ) (m n : ℕ) → lower a ≡ 0 → lower b ≡ 0
+    → text_cmp (seen (a ∷ left) m) (seen (b ∷ right) n) ≡ nat_cmp m n
+both_zero a b left right m n none_a none_b =
+    rw (seen_zero a left m (lower_none a none_a), seen_zero b right n (lower_none b none_b)) (sizes_decide m n)
+
+-- So does the end of a text, since the other one then is at least as long.
+pub left_ends : (right : List ℕ) (n place m : ℕ) → m ≡ place → n ≡ place + length right
+    → text_cmp (seen [] m) (seen right n) ≡ nat_cmp m n
+left_ends [] n place m is_m is_n = sizes_decide m n
+left_ends (zero ∷ right) n place m is_m is_n = sizes_decide m n
+left_ends (suc letter ∷ right) n place m is_m is_n =
+    let some : lower (suc letter) ≢ 0 = λ none. absurd (omega only (lower_none (suc letter) none)) in
+    let first_less : nat_cmp 0 (lower (suc letter)) ≡ Less = grind only (some) in
+    let less : nat_cmp m n ≡ Less = grind only (is_m, is_n) in
+    rw (seen_letter (suc letter) right n (λ none. absurd (omega only (none))), first_less, less) refl
+
+pub right_ends : (left : List ℕ) (m place n : ℕ) → n ≡ place → m ≡ place + length left
+    → text_cmp (seen left m) (seen [] n) ≡ nat_cmp m n
+right_ends [] m place n is_n is_m = sizes_decide m n
+right_ends (zero ∷ left) m place n is_n is_m = sizes_decide m n
+right_ends (suc letter ∷ left) m place n is_n is_m =
+    let some : lower (suc letter) ≢ 0 = λ none. absurd (omega only (lower_none (suc letter) none)) in
+    let first_more : nat_cmp (lower (suc letter)) 0 ≡ Greater = grind only (some) in
+    let more : nat_cmp m n ≡ Greater = grind only (is_m, is_n) in
+    rw (seen_letter (suc letter) left m (λ none. absurd (omega only (none))), first_more, more) refl

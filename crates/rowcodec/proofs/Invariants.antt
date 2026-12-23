@@ -15,6 +15,7 @@ abbrev pub reading-read_columns {𝓁} : (g : _) → reading-read_columns-given 
 reading-read_columns g = record {
   loop-left = λ now.
     (now.left ≤ now.args.wanted)
+    × (g.V-Values.fixed now.row.old ≡ g.V-Values.fixed now.args.row.old)
     × ((old : List Value) → g.V-Values.has now.args.row.old old →
       (added : List Value) × g.V-Values.has now.row.old (old ++ added)
       × (length added + now.left ≡ now.args.wanted)

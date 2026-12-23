@@ -1,7 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:sqlite4/src/defaults.dart';
+import 'package:sqlite4/src/numbers.dart';
 import 'package:test/test.dart';
 
 import 'sqlite.dart';

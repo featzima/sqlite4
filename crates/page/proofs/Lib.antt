@@ -2,9 +2,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
-from Rattle.page.crate.needs use read_16-returns-goal, read_32-returns-goal
-from Rattle.page.specs.Lemmas.Numbers use four_bytes, two_bytes
-from std.Path use sym
+from Rattle.page.crate.needs use
+    key-after_size-loop-place-preserved-goal, key-after_size-returns-then-bytes-lt128-goal, read_16-returns-goal,
+    read_32-returns-goal
+from Rattle.page.specs.Lemmas.Numbers use four_bytes, size_ends, size_goes_on, two_bytes
+from std.Path use sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, with_elements)
 
@@ -18,3 +20,15 @@ read_32-returns known =
     sym (four_bytes known.args.bytes.now known.args.start known.element-bytes.value known.element-bytes-2.value
         known.element-bytes-3.value known.element-bytes-4.value known.element-bytes.is known.element-bytes-2.is
         known.element-bytes-3.is known.element-bytes-4.is)
+
+pub key-after_size-returns-then-bytes-lt128 {𝓁} : key-after_size-returns-then-bytes-lt128-goal {𝓁}
+key-after_size-returns-then-bytes-lt128 known =
+    sym (size_ends known.args.bytes.now known.loop-place.place known.element-bytes.value known.element-bytes.is
+        known.if-bytes-lt128.is) ∙ known.loop-place.invariant.1
+
+pub key-after_size-loop-place-preserved {𝓁} : key-after_size-loop-place-preserved-goal {𝓁}
+key-after_size-loop-place-preserved known =
+    rw known.place.is
+      (omega only (known.loop-place-test.is, known.len.ensures.value),
+        sym (size_goes_on known.args.bytes.now known.loop-place.place known.element-bytes.value known.element-bytes.is
+          known.if-bytes-lt128.is) ∙ known.loop-place.invariant.1)

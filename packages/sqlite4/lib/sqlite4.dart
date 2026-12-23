@@ -5,6 +5,7 @@
 /// for (final {'name': name as String, 'age': age as int?} in database.table('person').rows) {
 ///   print('$name is ${age ?? 'of unknown age'}');
 /// }
+/// final [ada] = database.table('person').where({'name': 'Ada', 'age': 36}).toList();
 /// database.close();
 /// ```
 library;

@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.batch.crate.given use impl-Batch-add_row-given, impl-Batch-read-given
 from Rattle.batch.specs use Has, values_of
-from Rattle.database.specs use left_in, then_rows
+from Rattle.database.specs use IsAlike, Trusts, rows_left, then_rows
 from Rattle.database.types use Row
 from Rattle.rowcodec.types use Integer, Null, Value
 from Rattle.std.contracts use fs-status-Metadata-read-Hidden
@@ -18,7 +18,7 @@ impl-Batch-add_row = record {
     → Has now.self.old (values ++ replicate (now.for-counter - now.for-counter-initial) Null);
 }
 
--- The rows that were read, and then what the scan still has to give, are what it had to give.
+-- The rows that were read, and then what the cursor still has to give, are what it had to give.
 abbrev pub impl-Batch-read {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
     → (g : _) → impl-Batch-read-given {𝓁, _} g
 impl-Batch-read g = record {
@@ -27,6 +27,9 @@ impl-Batch-read g = record {
     × (values_of now.args.columns added ≡ Some values) × Has now.self.old values
     × ((content : List ℕ) → Fits (g.F-Logged.file now.database.old.pager.reader.file) content
       → Fits (g.F-Logged.file now.args.database.old.pager.reader.file) content)
+    × IsAlike now.args.cursor.old now.cursor.old
     × ((content : List ℕ) → Fits (g.F-Logged.file now.database.old.pager.reader.file) content
-      → left_in content now.args.scan.old ≡ then_rows added (left_in content now.scan.old));
+      → Trusts content now.args.cursor.old
+      → rows_left content (g.K-Wanted.order now.args.key.now) now.args.cursor.old
+        ≡ then_rows added (rows_left content (g.K-Wanted.order now.args.key.now) now.cursor.old));
 }

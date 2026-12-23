@@ -1,15 +1,15 @@
-//! A row on a leaf.
+//! A row of a table, or an entry of an index.
 
 use crate::{Cell, Layout};
 
-/// How many bytes of a record are on the leaf itself.
+/// How many bytes of a record are on the page itself.
 #[inline]
-fn local_size(usable: usize, size: usize) -> usize
+fn local_size(usable: usize, is_index: bool, size: usize) -> usize
     requires { (480 ≤ usable) × (usable ≤ 65536) }
-    ensures { result ≡ specs.local_size usable size }
+    ensures { result ≡ specs.local_size usable is_index size }
     ensures fits { (result ≤ size) × (result ≤ usable) }
 {
-    let most = usable - 35;
+    let most = if is_index { (usable - 12) * 64 / 255 - 23 } else { usable - 35 };
     if size <= most {
         return size;
     }
@@ -18,17 +18,13 @@ fn local_size(usable: usize, size: usize) -> usize
     if fitting <= most { fitting } else { least }
 }
 
-/// Reads the row at `place`. None if it goes past the part of the page that SQLite uses.
-#[inline]
-pub fn cell(layout: &Layout, bytes: &[u8], place: usize) -> Option<Cell>
+/// Reads the row or entry at `place`. None if it goes past the part of the page that SQLite uses.
+#[inline(always)]
+pub fn cell(layout: &Layout, is_index: bool, bytes: &[u8], place: usize) -> Option<Cell>
     requires { length bytes.now ≡ layout.now.page_size }
     requires place { place ≤ layout.now.page_size }
-    ensures { result ≡ specs.cell layout.now bytes.now place }
-    ensures fits {
-        (cell : types.Cell) → result ≡ Some cell
-        → (cell.start + cell.local ≤ layout.now.usable) × (cell.local ≤ cell.size) × (cell.size < 2 ^ 32)
-            × (cell.local < cell.size → cell.start + cell.local + 4 ≤ layout.now.page_size)
-    }
+    ensures { result ≡ specs.cell layout.now is_index bytes.now place }
+    ensures fits { (cell : types.Cell) → result ≡ Some cell → specs.Fits layout.now cell }
 {
     let (mut size, taken) = varint::read(&bytes[place..])?;
     if taken == 9 {
@@ -36,11 +32,16 @@ pub fn cell(layout: &Layout, bytes: &[u8], place: usize) -> Option<Cell>
         size = size / 256 * 128 + size % 128;
     }
     let size = (size % (1 << 32)) as usize;
-    let (rowid, more) = varint::read(&bytes[place + taken..])?;
-    let start = place + taken + more;
-    let local = local_size(layout.usable, size);
+    let mut rowid = 0;
+    let mut start = place + taken;
+    if !is_index {
+        let (number, more) = varint::read(&bytes[start..])?;
+        rowid = number.cast_signed();
+        start += more;
+    }
+    let local = local_size(layout.usable, is_index, size);
     if start + local > layout.usable || (local < size && start + local + 4 > layout.page_size) {
         return None;
     }
-    Some(Cell { rowid: rowid.cast_signed(), size, start, local })
+    Some(Cell { rowid, size, start, local })
 }

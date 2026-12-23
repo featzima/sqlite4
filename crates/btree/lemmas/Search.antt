@@ -1,0 +1,285 @@
+-- What stands before and behind the place of a rowid on a page.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.btree.specs use
+    AreRowids, Ascends, Divides, Each, IsAbove, IsAt, IsInOrder, IsPlace, IsTable, IsWhole, Rows, Seeks, StartsWith, before,
+    from_place, is_below, page_rows, pending, record_of, tree, whole, whole_tree
+from Rattle.btree.specs.Lemmas.Moves use no_item, no_record, one_child, one_row, other_kind, unsound
+from Rattle.btree.specs.Lemmas.Order use
+    each-before, each-weaker, is_less, is_not_less, le_of_less, less_of_le_of_less, reached, whole-before
+from Rattle.btree.specs.Lemmas.Parts use Holds, each_item, left_at, rest_is, skips, some_items, under
+from Rattle.btree.specs.Lemmas.Pending use before-whole, pending-last
+from Rattle.btree.types use Damaged, End, Failed, Place, Row, Step
+from Rattle.page.specs use cell, child, entry, item, items, key, node, pointer
+from Rattle.page.types use Cell, Child, Entry, Layout, Node
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, refl, true, ℤ, ◌&&◌, ◌++◌, ◌<ℤ◌, ◌∷◌, ◌≡◌, ◌≢◌,
+    ◌≤ℤ◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub some_key : (found : Option ℤ) → found ≢ None → (at : ℤ) × (found ≡ Some at)
+some_key None never = absurd (never refl)
+some_key (Some at) _ = (at, refl)
+
+pub le_self : (a b : ℤ) → a ≡ b → a ≤ℤ b
+le_self a b same = rw same (record { by_parts = omega; })
+
+-- ---- A page in order
+
+mod _ (rowid : ℤ) (layout : Layout) (bytes : List ℕ) (it : Node) where
+  -- From its place on, no cell comes before the rowid.
+  pub from_there : (index : ℕ) (is_equal : Bool) → IsPlace layout it bytes rowid (Some (index, is_equal))
+      → (i : ℕ) (at : ℤ) → index ≤ i → i < it.count → key layout it bytes i ≡ Some at → rowid ≤ℤ at
+  from_there index is_equal place i at from to is =
+      let cases : (index < i) ⊎ (i ≡ index) = grind only from in
+      elim cases [
+        | inl behind ↦ le_of_less rowid at (place.1 i at behind to is)
+        | inr here ↦ at_place is_equal place.2 (rw here at to) (rw here at is)
+      ]
+    where
+      at_place : (test : Bool)
+          → cond test ((index < it.count) × (key layout it bytes index ≡ Some rowid))
+              ((at : ℤ) → index < it.count → key layout it bytes index ≡ Some at → rowid <ℤ at)
+          → index < it.count → key layout it bytes index ≡ Some at → rowid ≤ℤ at
+      at_place true has _ found = le_self rowid at (cc only (has.1, found))
+      at_place false above some found = le_of_less rowid at (above at some found)
+
+  pub behind_it : (index : ℕ) → IsPlace layout it bytes rowid (Some (index, false))
+      → (i : ℕ) (at : ℤ) → index ≤ i → i < it.count → key layout it bytes i ≡ Some at → rowid <ℤ at
+  behind_it index place i at from to is =
+      let cases : (index < i) ⊎ (i ≡ index) = grind only from in
+      elim cases [
+        | inl behind ↦ place.1 i at behind to is
+        | inr here ↦ place.2 at (rw here at to) (rw here at is)
+      ]
+
+  -- A cell on a leaf has the rowid that a search reads there.
+  pub leaf_holds : (rows : ℕ → Rows) (Has : ℤ → Type 0) (i : ℕ) → it.is_leaf ≡ true → AreRowids layout it bytes → i < it.count
+      → ((at : ℤ) → key layout it bytes i ≡ Some at → Has at) → Holds (λ at _. Has at) rows (item layout it bytes i)
+  leaf_holds rows Has i leaf are small has =
+      let is : item layout it bytes i ≡ entry (cell layout it.is_index bytes (pointer layout it bytes i)) = rw leaf refl in
+      rw is (by_cell (cell layout it.is_index bytes (pointer layout it bytes i)) is)
+    where
+      by_cell : (found : Option Cell) → item layout it bytes i ≡ entry found → Holds (λ at _. Has at) rows (entry found)
+      by_cell None _ = tt
+      by_cell (Some at) is = λ _. has at.rowid (are i at small is)
+
+  pub is_child : (i : ℕ) → it.is_leaf ≡ false → it.is_index ≡ false
+      → item layout it bytes i ≡ Child (child layout it bytes i)
+  is_child i inner kind = rw (inner, kind) refl
+
+-- ---- What is left at a place, for a search that has come to the start of its page
+
+mod _ (rowid : ℤ) (layout : Layout) (disk : ℕ → List ℕ) (init : List Place) (number : ℕ) (it : Node)
+    (is_node : node layout number (disk number) ≡ Some it) (kind : it.is_index ≡ false) where
+  abbrev here : (next : ℕ) → Rows
+  here = left_at layout disk false init number
+
+  abbrev below : ℕ → Rows
+  below = under layout disk false init
+
+  abbrev some : (left index : ℕ) → Rows
+  some = some_items layout disk false init number it
+
+  mod _ (rows : Rows) (same : from_place (is_below rowid) rows ≡ from_place (is_below rowid) (here 0))
+      (ends : IsWhole (here 0)) (behind : Each (λ later _. rowid <ℤ later) (pending 20 layout disk false init whole)) where
+    skips_below : (index : ℕ) → index ≤ items it → Each (λ at _. at <ℤ rowid) (some index 0)
+        → (from_place (is_below rowid) rows ≡ from_place (is_below rowid) (here index)) × IsWhole (here index)
+    skips_below index fits less =
+        skips layout disk false init number it is_node (is_below rowid) rows same ends index fits
+            (each-weaker (λ at _. at <ℤ rowid) (λ at bytes. is_below rowid at bytes ≡ true) (λ at _ low. is_less at rowid low)
+                (some index 0) less)
+
+    mod _ (leaf : it.is_leaf ≡ true) (are : AreRowids layout it (disk number)) where
+      leaf_items : items it ≡ it.count
+      leaf_items = rw leaf refl
+
+      leaf_skips : (index : ℕ) (is_equal : Bool) → index ≤ it.count
+          → IsPlace layout it (disk number) rowid (Some (index, is_equal))
+          → (from_place (is_below rowid) rows ≡ from_place (is_below rowid) (here index)) × IsWhole (here index)
+      leaf_skips index is_equal fits place =
+          skips_below index (rw leaf_items fits)
+              (each_item (λ at _. at <ℤ rowid) below layout disk it (disk number) index 0
+                  (λ i from to.
+                      let early : i < index = omega only to in
+                      leaf_holds rowid layout (disk number) it below (λ at. at <ℤ rowid) i leaf are (omega only (early, fits))
+                          (λ at is. place.0 i at early is)))
+
+      leaf_rest : (Has : ℤ → Type 0) (index : ℕ) → index ≤ it.count
+          → ((i : ℕ) (at : ℤ) → index ≤ i → i < it.count → key layout it (disk number) i ≡ Some at → Has at)
+          → ((at : ℤ) → rowid <ℤ at → Has at)
+          → Each (λ at _. Has at) (here index)
+      leaf_rest Has index fits here later =
+          let size : index + (items it - index) ≡ it.count = rw leaf_items (omega only fits) in
+          rw (rest_is layout disk false init number it is_node index)
+              (each-before (λ at _. Has at) (some (items it - index) index) (pending 20 layout disk false init whole)
+                  (each_item (λ at _. Has at) below layout disk it (disk number) (items it - index) index
+                      (λ i from to.
+                          let small : i < it.count = omega only (to, size) in
+                          leaf_holds rowid layout (disk number) it below Has i leaf are small (λ at is. here i at from small is)))
+                  (each-weaker (λ at _. rowid <ℤ at) (λ at _. Has at) (λ at _ less. later at less)
+                      (pending 20 layout disk false init whole) behind))
+
+      pub leaf_lacks : (index : ℕ) → index ≤ it.count → IsPlace layout it (disk number) rowid (Some (index, false))
+          → Seeks rowid rows End (here index)
+      leaf_lacks index fits place =
+          let more : Each (λ at _. rowid <ℤ at) (here index) =
+              leaf_rest (λ at. rowid <ℤ at) index fits (behind_it rowid layout (disk number) it index place) (λ at less. less) in
+          let skipped = leaf_skips index false fits place in
+          (skipped.0 ∙ reached (is_below rowid) (here index)
+              (each-weaker (λ at _. rowid <ℤ at) (λ at _. is_below rowid at [] ≡ false)
+                  (λ at _ less. is_not_less at rowid (le_of_less rowid at less)) (here index) more), more)
+
+      starts : (index : ℕ) → index < it.count → key layout it (disk number) index ≡ Some rowid → IsWhole (here index)
+          → StartsWith rowid (here index)
+      starts index small has whole_rest =
+          let is : item layout it (disk number) index
+                  ≡ entry (cell layout it.is_index (disk number) (pointer layout it (disk number) index)) = rw leaf refl in
+          by_cell (cell layout it.is_index (disk number) (pointer layout it (disk number) index)) is
+        where
+          more : index < items it
+          more = rw leaf_items small
+          by_cell : (found : Option Cell) → item layout it (disk number) index ≡ entry found → StartsWith rowid (here index)
+          by_cell None is =
+              absurd (subst IsWhole
+                  (no_item layout disk false init (record { number = number; next = index }) it is_node more is) whole_rest)
+          by_cell (Some at) is = by_record (record_of layout disk (disk number) at) refl
+            where
+              by_record : (found : Option (List ℕ)) → record_of layout disk (disk number) at ≡ found
+                  → StartsWith rowid (here index)
+              by_record None none =
+                  absurd (subst IsWhole
+                      (no_record layout disk false init (record { number = number; next = index }) it is_node at more is none)
+                      whole_rest)
+              by_record (Some payload) is_record =
+                  rw (one_row layout disk false init (record { number = number; next = index }) it is_node at payload more is
+                          is_record)
+                      (cc only (are index at small is, has))
+
+      pub leaf_has : (index : ℕ) → index ≤ it.count → IsPlace layout it (disk number) rowid (Some (index, true))
+          → Seeks rowid rows (Row rowid) (here index)
+      leaf_has index fits place =
+          let from : Each (λ at _. rowid ≤ℤ at) (here index) =
+              leaf_rest (λ at. rowid ≤ℤ at) index fits (from_there rowid layout (disk number) it index true place)
+                  (λ at less. le_of_less rowid at less) in
+          let skipped = leaf_skips index true fits place in
+          (refl, skipped.0 ∙ reached (is_below rowid) (here index)
+              (each-weaker (λ at _. rowid ≤ℤ at) (λ at _. is_below rowid at [] ≡ false)
+                  (λ at _ most. is_not_less at rowid most) (here index) from),
+            starts index place.2.0 place.2.1 skipped.1)
+
+    mod _ (inner : it.is_leaf ≡ false) (ascends : Ascends layout it (disk number))
+        (divides : Divides below layout it (disk number)) where
+      inner_items : items it ≡ it.count + 1
+      inner_items = rw (inner, kind) refl
+
+      inner_skips : (index : ℕ) (is_equal : Bool) → index ≤ it.count
+          → IsPlace layout it (disk number) rowid (Some (index, is_equal)) → Each (λ at _. at <ℤ rowid) (some index 0)
+      inner_skips index is_equal fits place =
+          each_item (λ at _. at <ℤ rowid) below layout disk it (disk number) index 0
+              (λ i from to.
+                  let early : i < index = omega only to in
+                  let small : i < it.count = omega only (early, fits) in
+                  let at = some_key (key layout it (disk number) i) (ascends.0 i small) in
+                  rw (is_child rowid layout (disk number) it i inner kind)
+                      (each-weaker (λ other _. other ≤ℤ at.0) (λ other _. other <ℤ rowid)
+                          (λ other _ most. less_of_le_of_less other at.0 rowid most (place.0 i at.0 early at.1))
+                          (below (child layout it (disk number) i)) (divides i at.0 small at.1).0))
+
+      inner_rest : (index : ℕ) (is_equal : Bool) → index ≤ it.count
+          → IsPlace layout it (disk number) rowid (Some (index, is_equal))
+          → Each (λ later _. rowid <ℤ later) (here (index + 1))
+      inner_rest index is_equal fits place =
+          rw (rest_is layout disk false init number it is_node (index + 1))
+              (each-before (λ later _. rowid <ℤ later) (some (items it - (index + 1)) (index + 1))
+                  (pending 20 layout disk false init whole)
+                  (each_item (λ later _. rowid <ℤ later) below layout disk it (disk number) (items it - (index + 1)) (index + 1)
+                      (λ i from to.
+                          let cell_before : ℕ = i - 1 in
+                          let next : i ≡ cell_before + 1 = omega only from in
+                          let there : index ≤ cell_before = omega only from in
+                          let small : cell_before < it.count = omega only (to, from, inner_items, fits) in
+                          let at = some_key (key layout it (disk number) cell_before) (ascends.0 cell_before small) in
+                          let most = from_there rowid layout (disk number) it index is_equal place cell_before at.0 there small at.1 in
+                          rw (is_child rowid layout (disk number) it i inner kind, next)
+                              (each-weaker (λ other _. at.0 <ℤ other) (λ other _. rowid <ℤ other)
+                                  (λ other _ less. less_of_le_of_less rowid at.0 other most less)
+                                  (below (child layout it (disk number) (cell_before + 1))) (divides cell_before at.0 small at.1).1)))
+                  behind)
+
+      pub goes_down : (index : ℕ) (is_equal : Bool) → index ≤ it.count
+          → IsPlace layout it (disk number) rowid (Some (index, is_equal))
+          → (from_place (is_below rowid) rows
+              ≡ from_place (is_below rowid) (before (below (child layout it (disk number) index)) (here (index + 1))))
+            × IsWhole (before (below (child layout it (disk number) index)) (here (index + 1)))
+            × Each (λ later _. rowid <ℤ later) (here (index + 1))
+      goes_down index is_equal fits place =
+          let more : index < items it = rw inner_items (omega only fits) in
+          let skipped = skips_below index (omega only more) (inner_skips index is_equal fits place) in
+          let down : here index ≡ before (below (child layout it (disk number) index)) (here (index + 1)) =
+              one_child layout disk false init (record { number = number; next = index }) it is_node
+                  (child layout it (disk number) index) more (is_child rowid layout (disk number) it index inner kind) in
+          (skipped.0 ∙ ap (from_place (is_below rowid)) down, subst IsWhole down skipped.1, inner_rest index is_equal fits place)
+
+-- What an ordered tree says about its first page
+pub opened : (levels : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (number : ℕ) (it : Node)
+    → 0 < levels → node layout number (disk number) ≡ Some it → IsInOrder levels layout disk number
+    → Ascends layout it (disk number)
+      × (it.is_leaf ≡ true → AreRowids layout it (disk number))
+      × (it.is_leaf ≡ false →
+          Divides (tree (levels - 1) layout disk false false) layout it (disk number)
+          × ((index : ℕ) → index ≤ it.count → IsInOrder (levels - 1) layout disk (child layout it (disk number) index)))
+opened zero layout disk number it some is order = absurd (omega only some)
+opened (suc levels) layout disk number it some is order =
+    let same : suc levels - 1 ≡ levels = omega in
+    rw same (order it is)
+
+-- ---- From page to page
+
+-- A page in the tree of a table is one of a table.
+is_of_table : (levels : ℕ) (layout : Layout) (disk : ℕ → List ℕ) (is_root : Bool) (number : ℕ) (it : Node)
+    → IsWhole (tree levels layout disk false is_root number) → node layout number (disk number) ≡ Some it
+    → it.is_index ≡ false
+is_of_table levels layout disk is_root number it ends is = by_kind it.is_index refl
+  where
+    by_kind : (kind : Bool) → it.is_index ≡ kind → kind ≡ false
+    by_kind false _ = refl
+    by_kind true same =
+        absurd (subst IsWhole
+            (unsound layout disk false levels is_root number (rw is (other_kind false is_root number it (rw same refl)))) ends)
+
+-- A search that goes down to a page comes to its start.
+pub arrives : (rowid : ℤ) (layout : Layout) (disk : ℕ → List ℕ) (rows : Rows) (places : List Place) (is_root : Bool) (number : ℕ)
+    → tree (20 - length places) layout disk false is_root number
+      ≡ page_rows (tree (20 - length places - 1) layout disk false false) layout disk number 0
+    → IsAbove rowid layout disk rows places is_root number
+    → IsAt rowid layout disk rows (places ++ [ record { number = number; next = 0 } ])
+arrives rowid layout disk rows places is_root number enters (same, ends, behind, order) =
+    let start : Place = record { number = number; next = 0 } in
+    let here : Rows = tree (20 - length places) layout disk false is_root number in
+    let after : Rows = pending 20 layout disk false places whole in
+    let all : pending 20 layout disk false (places ++ [ start ]) whole ≡ before here after =
+        pending-last 20 layout disk false places start whole ∙ ap (λ r. before r after) (sym enters) in
+    (places, number, refl, same ∙ ap (from_place (is_below rowid)) (sym all), subst IsWhole (sym all) ends, behind, order,
+      λ it is. is_of_table (20 - length places) layout disk is_root number it (whole-before here after ends).0 is)
+
+-- The search starts at the root.
+pub at_root : (rowid : ℤ) (layout : Layout) (disk : ℕ → List ℕ) (root : ℕ) → (eqb layout.count 0 && eqb root 1) ≡ false
+    → IsTable layout disk root → IsAbove rowid layout disk (whole_tree layout disk false root) [] true root
+at_root rowid layout disk root not_empty (ends, order) =
+    let all : whole_tree layout disk false root ≡ tree 20 layout disk false true root = rw not_empty refl in
+    let with_end : whole_tree layout disk false root ≡ before (tree 20 layout disk false true root) whole =
+        all ∙ sym (before-whole (tree 20 layout disk false true root)) in
+    (ap (from_place (is_below rowid)) with_end, subst IsWhole with_end ends, tt, order)
+
+-- Only after damage are the places left out.
+pub ended : (rowid : ℤ) (rows rest new : Rows) (end : Step)
+    → Seeks rowid rows end rest → ((end ≡ Damaged) ⊎ (end ≡ Failed)) ⊎ (rest ≡ new) → Seeks rowid rows end new
+ended rowid rows rest new (Row found) seeks (inl (inl other)) = absurd (cc only other)
+ended rowid rows rest new (Row found) seeks (inl (inr other)) = absurd (cc only other)
+ended rowid rows rest new (Row found) seeks (inr same) = rw (← same) seeks
+ended rowid rows rest new End seeks (inl (inl other)) = absurd (cc only other)
+ended rowid rows rest new End seeks (inl (inr other)) = absurd (cc only other)
+ended rowid rows rest new End seeks (inr same) = rw (← same) seeks
+ended rowid rows rest new Damaged never _ = absurd never
+ended rowid rows rest new Failed _ _ = tt

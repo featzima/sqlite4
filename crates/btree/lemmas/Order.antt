@@ -1,0 +1,116 @@
+-- What a search may leave out of the rows of a table.
+
+from Prim.Native.Nat use ℕ
+from Rattle.btree.specs use
+    Each, Finds, Gives, IsWhole, Rows, StartsWith, before, damaged, from_place, is_below, record_at, row, whole
+from Rattle.btree.types use Damaged, End, Failed, Row, Step
+from RattleGenerated.Prelude use
+    Bool, List, None, Some, cond, false, inl, inr, refl, true, ℤ, ◌<ℤ◌, ◌≡◌, ◌≤ℤ◌, ◌⊎◌
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- Signed numbers
+
+pub less_of_le_of_less : (a b c : ℤ) → a ≤ℤ b → b <ℤ c → a <ℤ c
+less_of_le_of_less a b c first second = record { by_parts = omega only (first.by_parts, second.by_parts); }
+
+pub less_of_less_of_le : (a b c : ℤ) → a <ℤ b → b ≤ℤ c → a <ℤ c
+less_of_less_of_le a b c first second = record { by_parts = omega only (first.by_parts, second.by_parts); }
+
+pub le_of_less : (a b : ℤ) → a <ℤ b → a ≤ℤ b
+le_of_less a b less = record { by_parts = omega only less.by_parts; }
+
+pub is_less : (a b : ℤ) → a <ℤ b → ltb_ℤ a b ≡ true
+is_less a b less = grind only less.by_parts
+
+pub is_not_less : (a b : ℤ) → b ≤ℤ a → ltb_ℤ a b ≡ false
+is_not_less a b most = grind only most.by_parts
+
+pub is_other : (a b : ℤ) → a <ℤ b → eqb_ℤ a b ≡ false
+is_other a b less = grind only less.by_parts
+
+pub is_other_too : (a b : ℤ) → b <ℤ a → eqb_ℤ a b ≡ false
+is_other_too a b less = grind only less.by_parts
+
+pub is_equal : (a b : ℤ) → a ≡ b → eqb_ℤ a b ≡ true
+is_equal a b same = rw same (grind only)
+
+-- ---- Rows
+
+pub whole-before : (a b : Rows) → IsWhole (before a b) → IsWhole a × IsWhole b
+whole-before whole b is = (tt, is)
+whole-before damaged b never = absurd never
+whole-before (row _ _ rest) b is = whole-before rest b is
+
+pub each-before : (Has : ℤ → List ℕ → Type 0) (a b : Rows) → Each Has a → Each Has b → Each Has (before a b)
+each-before Has whole b _ all = all
+each-before Has damaged b _ _ = tt
+each-before Has (row _ _ rest) b first all = (first.0, each-before Has rest b first.1 all)
+
+pub each-weaker : (Has Also : ℤ → List ℕ → Type 0) → ((rowid : ℤ) (bytes : List ℕ) → Has rowid bytes → Also rowid bytes)
+    → (rows : Rows) → Each Has rows → Each Also rows
+each-weaker Has Also weaker whole _ = tt
+each-weaker Has Also weaker damaged _ = tt
+each-weaker Has Also weaker (row rowid bytes rest) all =
+    (weaker rowid bytes all.0, each-weaker Has Also weaker rest all.1)
+
+-- Rows that come before a place don't matter for what is there.
+pub passed : (is_before : ℤ → List ℕ → Bool) (a b : Rows) → IsWhole a → Each (λ rowid bytes. is_before rowid bytes ≡ true) a
+    → from_place is_before (before a b) ≡ from_place is_before b
+passed is_before whole b _ _ = refl
+passed is_before damaged b never _ = absurd never
+passed is_before (row rowid bytes rest) b is all = rw all.0 (passed is_before rest b is all.1)
+
+-- If no row comes before a place, nothing is left out.
+pub reached : (is_before : ℤ → List ℕ → Bool) (rows : Rows) → Each (λ rowid bytes. is_before rowid bytes ≡ false) rows
+    → from_place is_before rows ≡ rows
+reached is_before whole _ = refl
+reached is_before damaged _ = refl
+reached is_before (row rowid bytes rest) all = rw all.0 refl
+
+pub reached_above : (rowid : ℤ) (rows : Rows) → Each (λ later _. rowid <ℤ later) rows
+    → from_place (is_below rowid) rows ≡ rows
+reached_above rowid rows all =
+    reached (is_below rowid) rows
+        (each-weaker (λ later _. rowid <ℤ later) (λ later _. ltb_ℤ later rowid ≡ false)
+            (λ later _ less. is_not_less later rowid (le_of_less rowid later less)) rows all)
+
+-- ---- The record that a search finds
+
+pub none_above : (rowid : ℤ) (rows : Rows) → Each (λ later _. rowid <ℤ later) rows → record_at rowid rows ≡ None
+none_above rowid whole _ = refl
+none_above rowid damaged _ = refl
+none_above rowid (row first bytes rest) all = rw (is_other_too first rowid all.0) (none_above rowid rest all.1)
+
+pub same_record : (rowid : ℤ) (rows : Rows) → record_at rowid rows ≡ record_at rowid (from_place (is_below rowid) rows)
+same_record rowid whole = refl
+same_record rowid damaged = refl
+same_record rowid (row first bytes rest) = by_test (ltb_ℤ first rowid) refl (same_record rowid rest)
+  where
+    by_test : (test : Bool) → ltb_ℤ first rowid ≡ test
+        → record_at rowid rest ≡ record_at rowid (from_place (is_below rowid) rest)
+        → record_at rowid (row first bytes rest)
+          ≡ record_at rowid (cond test (from_place (is_below rowid) rest) (row first bytes rest))
+    by_test true less later =
+        let other : eqb_ℤ first rowid ≡ false = grind only less in
+        rw other later
+    by_test false _ _ = refl
+
+pub not_there : (rowid : ℤ) (rows rest : Rows) → from_place (is_below rowid) rows ≡ rest
+    → Each (λ later _. rowid <ℤ later) rest → record_at rowid rows ≡ None
+not_there rowid rows rest is all = same_record rowid rows ∙ ap (record_at rowid) is ∙ none_above rowid rest all
+
+-- The row that is next after a search
+pub found : (rowid : ℤ) (rows rest after : Rows) (step : Step) (bytes : List ℕ)
+    → from_place (is_below rowid) rows ≡ rest → StartsWith rowid rest → Gives rest step bytes after
+    → Finds rowid rows step bytes
+found rowid rows (row first other rest) after (Row given) bytes is starts gives =
+    let same : given ≡ first = cc only gives in
+    let read : other ≡ bytes = cc only gives in
+    (same ∙ starts,
+      same_record rowid rows ∙ ap (record_at rowid) is ∙ rw (is_equal first rowid starts) (ap Some read))
+found rowid rows whole after step bytes is never gives = absurd never
+found rowid rows damaged after step bytes is never gives = absurd never
+found rowid rows (row _ _ _) after End bytes is starts gives = absurd (grind only gives.0)
+found rowid rows (row _ _ _) after Damaged bytes is starts gives = absurd (grind only gives.0)
+found rowid rows (row _ _ _) after Failed bytes is starts gives = tt

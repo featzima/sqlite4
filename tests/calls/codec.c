@@ -248,10 +248,13 @@ static void nulls(int which){
   uint64_t *volatile no_value = 0, value;
   uint32_t *volatile no_status = 0, status = 1;
   sqlite4_database *volatile no_database = 0, *database = sqlite4_database_open(path, 9, &status);
-  sqlite4_rows *volatile no_rows = 0, *rows = 0;
+  sqlite4_rows *volatile no_rows = 0, *rows = 0, *found = 0;
+  sqlite4_columns *volatile no_columns = 0, *columns = sqlite4_columns_new((const u8*)"CREATE TABLE t(a)", 17);
   u8 bytes[9] = {0};
   if( database==0 || status!=SQLITE4_OK ) fail("an empty database can't be opened");
+  if( columns==0 ) fail("a table without columns");
   rows = sqlite4_rows_new(database, 1, 2);
+  found = sqlite4_rows_found(database, 1, 0, 2, no_bytes, 0);
   switch( which ){
     case 1: sqlite4_varint_read(no_bytes, 1, &value); break;
     case 2: sqlite4_varint_read(bytes, 9, no_value); break;
@@ -271,6 +274,18 @@ static void nulls(int which){
     case 16: sqlite4_rows_numbers(no_rows, &(size_t){0}); break;
     case 17: sqlite4_rows_numbers(rows, no_size); break;
     case 18: sqlite4_rows_bytes(rows, no_size); break;
+    case 19: sqlite4_rows_entries(no_database, 1, 2); break;
+    case 20: sqlite4_rows_from(no_rows, database, 1); break;
+    case 21: sqlite4_rows_from(rows, no_database, 1); break;
+    case 22: sqlite4_rows_found(no_database, 1, 0, 2, bytes, 1); break;
+    case 23: sqlite4_rows_found(database, 1, 0, 2, no_bytes, 1); break;
+    case 24: sqlite4_rows_equal(no_rows, database, bytes, 1); break;
+    case 25: sqlite4_rows_equal(found, no_database, bytes, 1); break;
+    case 26: sqlite4_rows_equal(found, database, no_bytes, 1); break;
+    case 27: sqlite4_columns_add_index(no_columns, bytes, 1); break;
+    case 28: sqlite4_columns_add_index(columns, no_bytes, 1); break;
+    case 29: sqlite4_columns_indexes(no_columns, &(size_t){0}); break;
+    case 30: sqlite4_columns_indexes(columns, no_size); break;
   }
   if( sqlite4_varint_read(no_bytes, 0, &value)!=0 ) fail("an integer was read from nothing");
   if( sqlite4_varint_write(no_bytes, 0, 1)!=0 ) fail("an integer was written to nothing");
@@ -282,9 +297,23 @@ static void nulls(int which){
   sqlite4_row_free(row);
   sqlite4_row_free(no_row);
   if( sqlite4_rows_read(rows, database, 9)!=SQLITE4_DONE ) fail("an empty database has rows");
+  if( sqlite4_rows_from(rows, database, 1)!=SQLITE4_DONE ) fail("an empty database has a row");
+  if( sqlite4_rows_found(database, 1, 0, 2, (const u8*)"\006", 1)!=0 ) fail("an order that there isn't");
+  /* No bytes are no record. Its zero stands for no values, which all entries start with. More values than orders are wrong. */
+  if( sqlite4_rows_equal(found, database, no_bytes, 0)!=SQLITE4_MISUSE ) fail("a key without a record");
+  if( sqlite4_rows_equal(found, database, (const u8*)"\000", 1)!=SQLITE4_ROW ) fail("a key without values");
+  if( sqlite4_rows_read(found, database, 9)!=SQLITE4_DONE ) fail("an empty database has entries");
+  if( sqlite4_rows_equal(found, database, (const u8*)"\002\010", 2)!=SQLITE4_MISUSE ) fail("a key with too many values");
+  if( sqlite4_rows_from(found, database, 1)!=SQLITE4_IOERR || sqlite4_rows_equal(rows, database, (const u8*)"\000", 1)!=SQLITE4_IOERR ){
+    fail("a search by the wrong kind of rows");
+  }
+  if( sqlite4_columns_add_index(columns, no_bytes, 0) ) fail("an index without a text");
+  sqlite4_columns_free(columns);
+  sqlite4_columns_free(no_columns);
   sqlite4_database_free(database);
   sqlite4_database_free(no_database);
   sqlite4_rows_free(rows);
+  sqlite4_rows_free(found);
   sqlite4_rows_free(no_rows);
   if( sqlite4_database_open(no_bytes, 0, &status)!=0 || status!=SQLITE4_CANTOPEN ) fail("a file without a name");
   if( sqlite4_database_open((const u8*)"/dev/null\0", 10, &status)!=0 || status!=SQLITE4_CANTOPEN ) fail("a zero in a path");

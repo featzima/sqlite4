@@ -3,15 +3,14 @@
 use crate::{Pages, Step, is_page};
 use page::{Cell, Layout, read_32};
 
+ghost { from Rattle.page.specs use Fits };
+
 /// Puts the record of a cell on this page in place of what the buffer had, or says why it can't.
 #[inline]
 pub fn read<P: Pages>(layout: &Layout, pages: &mut P, number: u32, cell: &Cell, buffer: &mut Vec<u8>) -> Option<Step>
     requires number { 0 < number }
     requires size { P-Pages.size pages.old ≡ layout.now.page_size }
-    requires cell {
-        (cell.now.start + cell.now.local ≤ layout.now.usable) × (cell.now.local ≤ cell.now.size)
-            × (cell.now.local < cell.now.size → cell.now.start + cell.now.local + 4 ≤ layout.now.page_size)
-    }
+    requires cell { Fits layout.now cell.now }
     ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
     ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
     ensures record {

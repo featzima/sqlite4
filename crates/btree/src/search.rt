@@ -1,0 +1,169 @@
+//! Finds the place of a key in an index.
+
+use crate::payload::read;
+use crate::{Pages, Place, Scan, Step, Wanted};
+use page::{Item, Layout, Node};
+use std::cmp::Ordering;
+
+impl Scan {
+    /// Goes to the first entry of an index that isn't lower than a key. From there on, `next` gives the entries. A step
+    /// says why there is no such place. The buffer is for entries that aren't wholly on their page.
+    pub fn search<P: Pages, K: Wanted>(&mut self, pages: &mut P, key: &K, buffer: &mut Vec<u8>) -> Option<Step>
+        requires kind { self.old.is_index ≡ true }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { specs.IsSame self.old self.new }
+        ensures rows {
+            (world : P-Pages.World) → P-Pages.fits pages.new world
+            → specs.AreSorted (K-Wanted.order key.now) specs.lowest
+                (specs.whole_tree self.old.layout (P-Pages.disk world) true self.old.root)
+            → specs.Reaches (K-Wanted.order key.now) (specs.whole_tree self.old.layout (P-Pages.disk world) true self.old.root)
+                result (specs.left_in (P-Pages.disk world) self.new)
+        }
+    {
+        self.places.clear();
+        self.has_begun = true;
+        if self.layout.count == 0 && self.root == 1 {
+            return None;
+        }
+        let mut number = self.root;
+        let mut is_root = true;
+        loop {
+            if let Some(end) = self.enter(pages, number, is_root) {
+                self.places.clear();
+                return Some(end);
+            }
+            match self.narrow_entries(pages, key, buffer) {
+                Ok(Some(child)) => number = child,
+                Ok(None) => return None,
+                Err(end) => {
+                    self.places.clear();
+                    return Some(end);
+                }
+            }
+            is_root = false;
+        }
+    }
+
+    /// Goes to the place of a key on the last page. Gives the child to go down to, if it isn't a leaf.
+    fn narrow_entries<P: Pages, K: Wanted>(&mut self, pages: &mut P, key: &K, buffer: &mut Vec<u8>) -> Result<Option<u32>, Step>
+        requires kind { self.old.is_index ≡ true }
+        requires begun { self.old.has_begun ≡ true }
+        requires some { 0 < length self.old.places }
+        requires size { P-Pages.size pages.old ≡ self.old.layout.page_size }
+        ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+        ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+        ensures same { specs.IsSame self.old self.new }
+        ensures begun { self.new.has_begun ≡ true }
+        ensures depth { length self.new.places ≡ length self.old.places }
+        ensures rows {
+            (world : P-Pages.World) (rows : specs.Rows) → P-Pages.fits pages.new world
+            → specs.IsAtKey (K-Wanted.order key.now) self.old.layout (P-Pages.disk world) rows self.old.places
+            → specs.NarrowsKey (K-Wanted.order key.now) self.old.layout (P-Pages.disk world) rows result self.new.places
+        }
+    {
+        let depth = self.places.len();
+        let place = self.places[depth - 1];
+        prove! { specs.IsLast (take (depth - 1) args.self.old.places) self.old.places place };
+        let Some(bytes) = pages.page(place.number) else {
+            return Err(Step::Failed);
+        };
+        let Some(node) = page::node(&self.layout, place.number, bytes) else {
+            return Err(Step::Damaged);
+        };
+        // Another program may have changed the page since `enter` looked at it.
+        if !node.is_index {
+            return Err(Step::Damaged);
+        }
+        let index = first_entry(&self.layout, pages, place.number, &node, key, buffer)?;
+        if node.is_leaf {
+            self.places[depth - 1] = Place { number: place.number, next: index };
+            return Ok(None);
+        }
+        self.places[depth - 1] = Place { number: place.number, next: 2 * index + 1 };
+        let Some(bytes) = pages.page(place.number) else {
+            return Err(Step::Failed);
+        };
+        Ok(Some(page::child(&self.layout, &node, bytes, index)))
+    }
+}
+
+/// The first entry of a page that isn't lower than the key.
+fn first_entry<P: Pages, K: Wanted>(
+    layout: &Layout,
+    pages: &mut P,
+    number: u32,
+    node: &Node,
+    key: &K,
+    buffer: &mut Vec<u8>,
+) -> Result<usize, Step>
+    requires number { 0 < number }
+    requires size { P-Pages.size pages.old ≡ layout.now.page_size }
+    requires node { (4 ≤ node.now.places) × (node.now.places + 2 * node.now.count ≤ layout.now.page_size) }
+    requires kind { node.now.is_index ≡ true }
+    ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+    ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+    ensures fits { (index : ℕ) → result ≡ Ok index → index ≤ node.now.count }
+    ensures place {
+        (world : P-Pages.World) → P-Pages.fits pages.new world
+        → specs.IsKeyPlace (K-Wanted.order key.now) layout.now (P-Pages.disk world) node.now (P-Pages.disk world number) result
+    }
+{
+    let mut low = 0;
+    let mut high = node.count;
+    while low < high {
+        let middle = low + (high - low - 1) / 2;
+        if is_lower(layout, pages, number, node, middle, key, buffer)? {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+/// Whether an entry of a page is lower than the key.
+fn is_lower<P: Pages, K: Wanted>(
+    layout: &Layout,
+    pages: &mut P,
+    number: u32,
+    node: &Node,
+    index: usize,
+    key: &K,
+    buffer: &mut Vec<u8>,
+) -> Result<bool, Step>
+    requires number { 0 < number }
+    requires size { P-Pages.size pages.old ≡ layout.now.page_size }
+    requires node { (4 ≤ node.now.places) × (node.now.places + 2 * node.now.count ≤ layout.now.page_size) }
+    requires kind { node.now.is_index ≡ true }
+    requires index { index < node.now.count }
+    ensures size { P-Pages.size pages.new ≡ P-Pages.size pages.old }
+    ensures earlier { (world : P-Pages.World) → P-Pages.fits pages.new world → P-Pages.fits pages.old world }
+    ensures answer {
+        (world : P-Pages.World) → P-Pages.fits pages.new world
+        → specs.Stands (K-Wanted.order key.now)
+            (specs.entry_at layout.now (P-Pages.disk world) node.now (P-Pages.disk world number) index) result
+    }
+{
+    let Some(bytes) = pages.page(number) else {
+        return Err(Step::Failed);
+    };
+    let at = if node.is_leaf { index } else { 2 * index + 1 };
+    let Item::Entry(cell) = page::item(layout, node, bytes, at) else {
+        return Err(Step::Damaged);
+    };
+    let found = if cell.local == cell.size {
+        key.compare(&bytes[cell.start..cell.start + cell.size])
+    } else {
+        if let Some(end) = read(layout, pages, number, &cell, buffer) {
+            return Err(end);
+        }
+        key.compare(buffer)
+    };
+    match found {
+        Some(Ordering::Less) => Ok(true),
+        Some(_) => Ok(false),
+        None => Err(Step::Damaged),
+    }
+}

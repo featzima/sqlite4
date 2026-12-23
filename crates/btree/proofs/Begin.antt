@@ -20,8 +20,10 @@ scan-impl-Scan-next-loop-self-init generics known =
         let went = rw way.in-None.is at way.enter.ensures.places in
         let none : old.places ≡ [] = known.ranges.self-invariant.fresh way.if-not-has_begun.is in
         let first : Place = record { number = old.root; next = 0 } in
-        let places : now.self-places ≡ [ first ] = way.self-places-is ∙ went.2 ∙ ap (λ it. it ++ [ first ]) none in
-        let layout : now.self-layout ≡ old.layout = way.self-layout-is ∙ same.0 in
+        let is = way.self-is in
+        let places : now.self.places ≡ [ first ] = ap (λ it. it.places) is ∙ went.2 ∙ ap (λ it. it ++ [ first ]) none in
+        let layout : now.self.layout ≡ old.layout = ap (λ it. it.layout) is ∙ same.0 in
+        let kind : now.self.is_index ≡ old.is_index = ap (λ it. it.is_index) is ∙ same.1 in
         let size : generics.P-Pages.size now.pages ≡ generics.P-Pages.size known.args.pages.old =
             ap generics.P-Pages.size way.pages-is ∙ way.enter.ensures.size in
         let not_empty : (eqb old.layout.count 0 && eqb old.root 1) ≡ false =
@@ -29,19 +31,18 @@ scan-impl-Scan-next-loop-self-init generics known =
               | inl other ↦ grind only other.if-count-eq0.is
               | inr other ↦ grind only (other.if-count-eq0.is, other.if-root-eq1.is)
             ] in
-        (layout, way.self-has_begun-is ∙ same.2, rw places omega, rw places (went.1, omega, tt),
-            size ∙ known.requires.size, size,
+        ((layout, kind, ap (λ it. it.root) is ∙ same.2), ap (λ it. it.has_begun) is ∙ way.enter.ensures.begun,
+            rw places omega, rw places (went.1, omega, tt), size ∙ known.requires.size, size,
             λ world fits. way.enter.ensures.earlier world (rw (← way.pages-is) fits), λ world fits.
                 let disk = generics.P-Pages.disk world in
-                let enters : tree 20 old.layout disk true old.root
-                        ≡ page_rows (tree 19 old.layout disk false) old.layout disk old.root 0 =
+                let enters : tree 20 old.layout disk old.is_index true old.root
+                        ≡ page_rows (tree 19 old.layout disk old.is_index false) old.layout disk old.root 0 =
                     rw (none, way.in-None.is) at way.enter.ensures.rows world (rw (← way.pages-is) fits) in
-                rw (way.if-not-has_begun.is, not_empty, enters, layout, places) (sym (before-whole _)))
+                rw (way.if-not-has_begun.is, not_empty, enters, layout, kind, places) (sym (before-whole _)))
       | inr way ↦
         let sound = known.ranges.self-invariant.sound in
         let size : generics.P-Pages.size now.pages ≡ generics.P-Pages.size known.args.pages.old =
             ap generics.P-Pages.size way.pages-is in
-        (way.self-layout-is, way.self-has_begun-is ∙ way.if-not-has_begun.is, rw way.self-places-is sound.0,
-            rw way.self-places-is sound.1, size ∙ known.requires.size, size, λ world fits. rw (← way.pages-is) fits,
-            λ world fits. rw (way.if-not-has_begun.is, way.self-layout-is, way.self-places-is) refl)
+        rw way.self-is ((refl, refl, refl), way.if-not-has_begun.is, sound.0, sound.1, size ∙ known.requires.size, size,
+            λ world fits. rw (← way.pages-is) fits, λ world fits. rw way.if-not-has_begun.is refl)
     ]

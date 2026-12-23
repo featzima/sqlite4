@@ -4,9 +4,13 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Begin
 pub mod Moves
 pub mod Payload
+pub mod Seek
+pub mod Search
 from Rattle.core.specs.Lemmas.Auto use auto, with_elements
 pub from Rattle.btree.crate.proofs.Begin use *
 pub from Rattle.btree.crate.proofs.Moves use *
 pub from Rattle.btree.crate.proofs.Payload use *
+pub from Rattle.btree.crate.proofs.Search use *
+pub from Rattle.btree.crate.proofs.Seek use *
 
 pub ruleset default_tactic = (auto, with_elements)

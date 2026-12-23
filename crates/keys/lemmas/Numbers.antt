@@ -1,0 +1,266 @@
+-- The order of doubles, and how integers stand to them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, int_cmp, nat_cmp
+from Rattle.keys.specs use in_order, real_steps, steps
+from RattleGenerated.Prelude use cond, eqb, false, inl, inr, ltb, pos, refl, true, ℤ, ◌≡◌, ◌≢◌, ◌⊎◌
+from RattleIntegers.Integer use difference, negative_part, positive_part
+from RattleIntegers.Proofs.Integer use integers
+from native.Nat use
+    div-add-mod, mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul_assoc, pow-add,
+    pow-le-pow_right
+from std.Path use ap, sym, ◌∙◌
+
+-- ---- Comparing
+
+pub is_less : (x y : ℕ) → x < y → nat_cmp x y ≡ Less
+is_less x y less = grind only (less)
+
+pub is_equal : (x y : ℕ) → x ≡ y → nat_cmp x y ≡ Equal
+is_equal x y same = grind only (same)
+
+pub is_greater : (x y : ℕ) → y < x → nat_cmp x y ≡ Greater
+is_greater x y less = grind only (less)
+
+-- Numbers stand to each other as their images under a function that keeps what is less.
+pub kept_by : (f : ℕ → ℕ) → ((x y : ℕ) → x < y → f x < f y) → (x y : ℕ) → nat_cmp (f x) (f y) ≡ nat_cmp x y
+kept_by f grows x y =
+    let cases : (x < y) ⊎ ((x ≡ y) ⊎ (y < x)) = omega in
+    elim cases [
+      | inl less ↦ is_less (f x) (f y) (grows x y less) ∙ sym (is_less x y less)
+      | inr (inl same) ↦ is_equal (f x) (f y) (ap f same) ∙ sym (is_equal x y same)
+      | inr (inr more) ↦ is_greater (f x) (f y) (grows y x more) ∙ sym (is_greater x y more)
+    ]
+
+pub scaled : (unit x y : ℕ) → 0 < unit → nat_cmp (x * unit) (y * unit) ≡ nat_cmp x y
+scaled unit x y some = kept_by (λ n. n * unit) (λ a b less. mul-lt-mul_of_pos_right less some) x y
+
+-- ---- The steps of a double
+
+pub steps_small : (bits : ℕ) → bits < 2 ^ 52 → steps bits ≡ bits
+steps_small bits small =
+    let none : bits / 2 ^ 52 ≡ 0 = grind only (small) in
+    rw none refl
+
+pub steps_large : (bits : ℕ) → 0 < bits / 2 ^ 52
+    → steps bits ≡ (2 ^ 52 + bits % 2 ^ 52) * 2 ^ (bits / 2 ^ 52 - 1)
+steps_large bits large =
+    let some : eqb (bits / 2 ^ 52) 0 ≡ false = grind only (large) in
+    rw some refl
+
+power_some : (n : ℕ) → 1 ≤ 2 ^ n
+power_some n = pow-le-pow_right {n = 2} omega {i = 0} {j = n} omega
+
+digits_less : (bits : ℕ) → bits % 2 ^ 52 < 2 ^ 52
+digits_less bits = mod-lt bits omega
+
+-- With an exponent, a double has at least this many steps, and fewer than twice as many.
+pub steps_from : (bits : ℕ) → 0 < bits / 2 ^ 52 → 2 ^ 52 * 2 ^ (bits / 2 ^ 52 - 1) ≤ steps bits
+steps_from bits large =
+    rw (steps_large bits large) (mul-le-mul_right (2 ^ (bits / 2 ^ 52 - 1)) (omega))
+
+pub steps_to : (bits : ℕ) → 0 < bits / 2 ^ 52 → steps bits < 2 ^ 52 * 2 ^ (bits / 2 ^ 52)
+steps_to bits large =
+    let power = 2 ^ (bits / 2 ^ 52 - 1) in
+    let next : 2 ^ (bits / 2 ^ 52) ≡ power * 2 =
+        ap (λ n. 2 ^ n) (omega only (large)) ∙ pow-add 2 (bits / 2 ^ 52 - 1) 1 in
+    let below : (2 ^ 52 + bits % 2 ^ 52) * power < (2 ^ 52 + 2 ^ 52) * power =
+        mul-lt-mul_of_pos_right (omega only (digits_less bits)) (power_some (bits / 2 ^ 52 - 1)) in
+    rw (steps_large bits large, next) (omega only (below))
+
+-- A larger double has more steps.
+pub steps_grow : (a b : ℕ) → a < b → steps a < steps b
+steps_grow a b less =
+    let first = a / 2 ^ 52 in
+    let second = b / 2 ^ 52 in
+    let parts_a : 2 ^ 52 * first + a % 2 ^ 52 ≡ a = div-add-mod a (2 ^ 52) in
+    let parts_b : 2 ^ 52 * second + b % 2 ^ 52 ≡ b = div-add-mod b (2 ^ 52) in
+    let cases : (second ≡ 0) ⊎ (((first ≡ 0) × (0 < second)) ⊎ (((first ≡ second) × (0 < first)) ⊎ ((0 < first) × (first < second)))) =
+        omega only (less, parts_a, parts_b, digits_less a, digits_less b) in
+    elim cases [
+      | inl none ↦
+        let small : b < 2 ^ 52 = omega only (none, parts_b, digits_less b) in
+        rw (steps_small a (omega only (less, small)), steps_small b small) less
+      | inr (inl one) ↦
+        let small : a < 2 ^ 52 = omega only (one.0, parts_a, digits_less a) in
+        let large : 2 ^ 52 * 1 ≤ 2 ^ 52 * 2 ^ (second - 1) = mul-le-mul_left (2 ^ 52) (power_some (second - 1)) in
+        rw (steps_small a small) (omega only (small, large, steps_from b one.1))
+      | inr (inr (inl same)) ↦
+        let some : 0 < second = omega only (same) in
+        let digits : a % 2 ^ 52 < b % 2 ^ 52 = omega only (less, parts_a, parts_b, same.0) in
+        rw (steps_large a same.1, steps_large b some, same.0)
+          (mul-lt-mul_of_pos_right (omega only (digits)) (power_some (second - 1)))
+      | inr (inr (inr both)) ↦
+        let powers : 2 ^ first ≤ 2 ^ (second - 1) = pow-le-pow_right {n = 2} omega (omega only (both.1)) in
+        let large : 2 ^ 52 * 2 ^ first ≤ 2 ^ 52 * 2 ^ (second - 1) = mul-le-mul_left (2 ^ 52) powers in
+        omega only (steps_to a both.0, large, steps_from b (omega only (both)))
+    ]
+
+pub reals_kept : (a b : ℕ) → nat_cmp (steps a) (steps b) ≡ nat_cmp a b
+reals_kept = kept_by steps steps_grow
+
+-- ---- With signs
+
+pub both_positive : (x y : ℕ) → int_cmp (pos x) (pos y) ≡ nat_cmp x y
+both_positive x y = grind
+
+pub both_negative : (x y : ℕ) → int_cmp (difference 0 x) (difference 0 y) ≡ nat_cmp y x
+both_negative x y = grind (integers)
+
+pub negative_second : (x y : ℕ) → int_cmp (pos x) (difference 0 y) ≡ nat_cmp (x + y) 0
+negative_second x y = grind (integers)
+
+pub negative_first : (x y : ℕ) → int_cmp (difference 0 x) (pos y) ≡ nat_cmp 0 (x + y)
+negative_first x y = grind (integers)
+
+-- Two doubles have no steps together only if both are zero.
+steps_none : (a b : ℕ) → nat_cmp (steps a + steps b) 0 ≡ nat_cmp (a + b) 0
+steps_none a b =
+    let cases : (a + b ≡ 0) ⊎ ((0 < a) ⊎ (0 < b)) = omega in
+    elim cases [
+      | inl none ↦
+        let zero_a : a ≡ 0 = omega only (none) in
+        let zero_b : b ≡ 0 = omega only (none) in
+        rw (zero_a, zero_b) (is_equal (steps 0 + steps 0) 0 (omega only (steps_small 0 omega)))
+      | inr (inl some) ↦
+        is_greater (steps a + steps b) 0 (omega only (steps_grow 0 a some)) ∙ sym (is_greater (a + b) 0 (omega only (some)))
+      | inr (inr some) ↦
+        is_greater (steps a + steps b) 0 (omega only (steps_grow 0 b some)) ∙ sym (is_greater (a + b) 0 (omega only (some)))
+    ]
+
+none_steps : (a b : ℕ) → nat_cmp 0 (steps a + steps b) ≡ nat_cmp 0 (a + b)
+none_steps a b =
+    let cases : (a + b ≡ 0) ⊎ ((0 < a) ⊎ (0 < b)) = omega in
+    elim cases [
+      | inl none ↦
+        let zero_a : a ≡ 0 = omega only (none) in
+        let zero_b : b ≡ 0 = omega only (none) in
+        rw (zero_a, zero_b) (is_equal 0 (steps 0 + steps 0) (omega only (steps_small 0 omega)))
+      | inr (inl some) ↦
+        is_less 0 (steps a + steps b) (omega only (steps_grow 0 a some)) ∙ sym (is_less 0 (a + b) (omega only (some)))
+      | inr (inr some) ↦
+        is_less 0 (steps a + steps b) (omega only (steps_grow 0 b some)) ∙ sym (is_less 0 (a + b) (omega only (some)))
+    ]
+
+-- The numbers that the code compares stand to each other as the doubles do.
+pub reals_in_order : (a b : ℕ) → int_cmp (in_order a) (in_order b) ≡ int_cmp (real_steps a) (real_steps b)
+reals_in_order a b =
+    let cases_a : (a < 2 ^ 63) ⊎ (2 ^ 63 ≤ a) = omega in
+    let cases_b : (b < 2 ^ 63) ⊎ (2 ^ 63 ≤ b) = omega in
+    elim cases_a [
+      | inl low_a ↦
+        let is_a : ltb a (2 ^ 63) ≡ true = grind only (low_a) in
+        elim cases_b [
+          | inl low_b ↦
+            let is_b : ltb b (2 ^ 63) ≡ true = grind only (low_b) in
+            rw (is_a, is_b) (both_positive a b ∙ sym (reals_kept a b) ∙ sym (both_positive (steps a) (steps b)))
+          | inr high_b ↦
+            let is_b : ltb b (2 ^ 63) ≡ false = grind only (high_b) in
+            rw (is_a, is_b)
+              (negative_second a (b - 2 ^ 63) ∙ sym (steps_none a (b - 2 ^ 63))
+                ∙ sym (negative_second (steps a) (steps (b - 2 ^ 63))))
+        ]
+      | inr high_a ↦
+        let is_a : ltb a (2 ^ 63) ≡ false = grind only (high_a) in
+        elim cases_b [
+          | inl low_b ↦
+            let is_b : ltb b (2 ^ 63) ≡ true = grind only (low_b) in
+            rw (is_a, is_b)
+              (negative_first (a - 2 ^ 63) b ∙ sym (none_steps (a - 2 ^ 63) b)
+                ∙ sym (negative_first (steps (a - 2 ^ 63)) (steps b)))
+          | inr high_b ↦
+            let is_b : ltb b (2 ^ 63) ≡ false = grind only (high_b) in
+            rw (is_a, is_b)
+              (both_negative (a - 2 ^ 63) (b - 2 ^ 63) ∙ sym (reals_kept (b - 2 ^ 63) (a - 2 ^ 63))
+                ∙ sym (both_negative (steps (a - 2 ^ 63)) (steps (b - 2 ^ 63))))
+        ]
+    ]
+
+-- ---- An integer and a double without signs
+
+-- A double below 1
+pub below_one : (integer real : ℕ) → real / 2 ^ 52 < 1023 → 0 < integer
+    → nat_cmp (integer * 2 ^ 1074) (steps real) ≡ Greater
+below_one integer real low some =
+    let one : 1 * 2 ^ 1074 ≤ integer * 2 ^ 1074 = mul-le-mul_right (2 ^ 1074) some in
+    let cases : (real / 2 ^ 52 ≡ 0) ⊎ (0 < real / 2 ^ 52) = omega in
+    let less : steps real < 1 * 2 ^ 1074 =
+        elim cases [
+          | inl none ↦
+            let small : real < 2 ^ 52 = omega only (none, div-add-mod real (2 ^ 52), digits_less real) in
+            let large : 2 ^ 52 ≤ 2 ^ 1074 = pow-le-pow_right {n = 2} omega {i = 52} {j = 1074} omega in
+            rw (steps_small real small) (omega only (small, large))
+          | inr exponent ↦
+            let powers : 2 ^ (52 + real / 2 ^ 52) ≤ 2 ^ 1074 = pow-le-pow_right {n = 2} omega {j = 1074} (omega only (low)) in
+            let together : 2 ^ (52 + real / 2 ^ 52) ≡ 2 ^ 52 * 2 ^ (real / 2 ^ 52) = pow-add 2 52 (real / 2 ^ 52) in
+            omega only (steps_to real exponent, powers, together)
+        ] in
+    is_greater (integer * 2 ^ 1074) (steps real) (omega only (one, less))
+
+pub none_below : (real : ℕ) → nat_cmp (0 * 2 ^ 1074) (steps real) ≡ nat_cmp 0 real
+none_below real = ap (λ n. nat_cmp n (steps real)) (sym (steps_small 0 omega)) ∙ reals_kept 0 real
+
+-- One from 2 ^ 64 on
+pub above_all : (integer real : ℕ) → 1086 < real / 2 ^ 52 → integer < 2 ^ 64
+    → nat_cmp (integer * 2 ^ 1074) (steps real) ≡ Less
+above_all integer real high fits =
+    let first : integer * 2 ^ 1074 < 2 ^ 64 * 2 ^ 1074 = mul-lt-mul_of_pos_right fits (power_some 1074) in
+    let powers : 2 ^ (12 + 1074) ≤ 2 ^ (real / 2 ^ 52 - 1) = pow-le-pow_right {n = 2} omega {i = 12 + 1074} (omega only (high)) in
+    let more : 2 ^ 52 * 2 ^ (12 + 1074) ≤ 2 ^ 52 * 2 ^ (real / 2 ^ 52 - 1) = mul-le-mul_left (2 ^ 52) powers in
+    let same : 2 ^ 64 * 2 ^ 1074 ≡ 2 ^ 52 * 2 ^ (12 + 1074) =
+        ap (λ n. n * 2 ^ 1074) (pow-add 2 52 12) ∙ mul_assoc (2 ^ 52) (2 ^ 12) (2 ^ 1074)
+          ∙ ap (λ n. 2 ^ 52 * n) (sym (pow-add 2 12 1074)) in
+    is_less (integer * 2 ^ 1074) (steps real) (omega only (first, same, more, steps_from real (omega only (high))))
+
+-- One that is an integer
+pub is_whole : (integer real : ℕ) → 1075 ≤ real / 2 ^ 52
+    → nat_cmp (integer * 2 ^ 1074) (steps real)
+      ≡ nat_cmp integer ((2 ^ 52 + real % 2 ^ 52) * 2 ^ (real / 2 ^ 52 - 1075))
+is_whole integer real high =
+    let digits = 2 ^ 52 + real % 2 ^ 52 in
+    let more = real / 2 ^ 52 - 1075 in
+    let powers : 2 ^ (real / 2 ^ 52 - 1) ≡ 2 ^ more * 2 ^ 1074 =
+        ap (λ n. 2 ^ n) (omega only (high)) ∙ pow-add 2 more 1074 in
+    let same : steps real ≡ digits * 2 ^ more * 2 ^ 1074 =
+        steps_large real (omega only (high)) ∙ ap (λ n. digits * n) powers ∙ sym (mul_assoc digits (2 ^ more) (2 ^ 1074)) in
+    rw same (scaled (2 ^ 1074) integer (digits * 2 ^ more) (power_some 1074))
+
+-- One with a fraction
+pub is_broken : (integer real : ℕ) → 0 < real / 2 ^ 52 → real / 2 ^ 52 < 1075
+    → nat_cmp (integer * 2 ^ 1074) (steps real)
+      ≡ nat_cmp (integer * 2 ^ (1075 - real / 2 ^ 52)) (2 ^ 52 + real % 2 ^ 52)
+is_broken integer real some low =
+    let digits = 2 ^ 52 + real % 2 ^ 52 in
+    let places = 1075 - real / 2 ^ 52 in
+    let exponent = real / 2 ^ 52 - 1 in
+    let sum : 1074 ≡ places + exponent = omega only (some, low) in
+    let powers : 2 ^ 1074 ≡ 2 ^ places * 2 ^ exponent = ap (λ n. 2 ^ n) sum ∙ pow-add 2 places exponent in
+    let same : integer * 2 ^ 1074 ≡ integer * 2 ^ places * 2 ^ exponent =
+        ap (λ n. integer * n) powers ∙ sym (mul_assoc integer (2 ^ places) (2 ^ exponent)) in
+    rw (same, steps_large real some) (scaled (2 ^ exponent) (integer * 2 ^ places) digits (power_some exponent))
+
+-- How it stands to a number that is cut off
+pub cut_off : (integer digits unit : ℕ) → 0 < unit → 0 < digits % unit → integer ≡ digits / unit
+    → nat_cmp (integer * unit) digits ≡ Less
+cut_off integer digits unit some rest same =
+    let parts : unit * (digits / unit) + digits % unit ≡ digits = div-add-mod digits unit in
+    is_less (integer * unit) digits (rw same (omega only (parts, rest)))
+
+pub not_cut_off : (integer digits unit : ℕ) → 0 < unit → (integer ≢ digits / unit) ⊎ (digits % unit ≡ 0)
+    → nat_cmp (integer * unit) digits ≡ nat_cmp integer (digits / unit)
+not_cut_off integer digits unit some either =
+    let whole = digits / unit in
+    let parts : unit * whole + digits % unit ≡ digits = div-add-mod digits unit in
+    let rest : digits % unit < unit = mod-lt digits some in
+    let cases : (integer < whole) ⊎ ((integer ≡ whole) ⊎ (whole < integer)) = omega in
+    elim cases [
+      | inl less ↦
+        let more : (integer + 1) * unit ≤ whole * unit = mul-le-mul_right unit (omega only (less)) in
+        is_less (integer * unit) digits (omega only (more, parts, some)) ∙ sym (is_less integer whole less)
+      | inr (inl same) ↦
+        let none : digits % unit ≡ 0 = elim either [ inl other ↦ absurd (other same) | inr none ↦ none ] in
+        is_equal (integer * unit) digits (rw same (omega only (parts, none))) ∙ sym (is_equal integer whole same)
+      | inr (inr more) ↦
+        let less : (whole + 1) * unit ≤ integer * unit = mul-le-mul_right unit (omega only (more)) in
+        is_greater (integer * unit) digits (omega only (less, parts, rest)) ∙ sym (is_greater integer whole more)
+    ]

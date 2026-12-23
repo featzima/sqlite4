@@ -1,0 +1,231 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Cursors ⦃this_target : ThisTarget⦄ where
+
+from Rattle.btree.specs use
+    AreSorted, Finds, IsSame, IsTable, Reaches, Rows, Seeks, damaged, left_in as left_on, lowest, record_at, row, whole, whole_tree
+from Rattle.btree.types use Damaged, End, Failed, Row as AtRow, Step, scan-Scan as Scan
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.database.crate.needs use
+    cursor-impl-Database-F-find-invariant_of-self-goal, cursor-impl-Database-F-find-returns-clause-earlier-goal,
+    cursor-impl-Database-F-find-returns-clause-row-goal, cursor-impl-Database-F-give-returns-clause-rows-goal,
+    cursor-impl-Database-F-give-returns-clause-same-goal, cursor-impl-Database-F-give-returns-in-Row-clause-rows-goal,
+    cursor-impl-Database-F-go_to-invariant_of-self-goal, cursor-impl-Database-F-go_to-returns-clause-earlier-goal,
+    cursor-impl-Database-F-go_to-returns-clause-rows-goal, cursor-impl-Database-F-seek-invariant_of-self-goal,
+    cursor-impl-Database-F-seek-returns-clause-earlier-goal, cursor-impl-Database-F-seek-returns-clause-rows-goal
+from Rattle.database.specs use HasFound, IsGood, all_equal, all_in, equal, led_to, left_in, rows_left
+from Rattle.database.specs.Lemmas.Alike use same_twice
+from Rattle.database.specs.Lemmas.Equal use search_equal
+from Rattle.database.specs.Lemmas.Leading use all_same, leads, no_row, no_rowid
+from Rattle.keys.specs use rowid_of
+from Rattle.page.types use Layout
+from Rattle.pager.specs use World, disk
+from Rattle.std.contracts use fs-status-Metadata-read-Hidden
+from Rattle.vfs.specs use Fits
+from RattleGenerated.Prelude use List, None, Ok, Option, Some, false, inl, inr, refl, true, ℕ, ℤ, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- A search in one tree
+
+pub cursor-impl-Database-F-find-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-find-invariant_of-self-goal {𝓁}
+cursor-impl-Database-F-find-invariant_of-self generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-find.new.layout } in
+        let was = known.find.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub cursor-impl-Database-F-find-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-find-returns-clause-earlier-goal {𝓁}
+cursor-impl-Database-F-find-returns-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-find.new.layout } in
+    (known.find.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub cursor-impl-Database-F-seek-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-seek-invariant_of-self-goal {𝓁}
+cursor-impl-Database-F-seek-invariant_of-self generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-seek.new.layout } in
+        let was = known.seek.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub cursor-impl-Database-F-seek-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-seek-returns-clause-earlier-goal {𝓁}
+cursor-impl-Database-F-seek-returns-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-seek.new.layout } in
+    (known.seek.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub cursor-impl-Database-F-go_to-invariant_of-self {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-go_to-invariant_of-self-goal {𝓁}
+cursor-impl-Database-F-go_to-invariant_of-self generics known =
+    record {
+      is = λ content fits.
+        let now : World = record { content = content; layout = known.borrow-search.new.layout } in
+        let was = known.search.ensures.earlier now (fits, refl) in
+        known.ranges.self-invariant.is content was.0 ∙ ap Ok (sym was.1);
+    }
+
+pub cursor-impl-Database-F-go_to-returns-clause-earlier {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-go_to-returns-clause-earlier-goal {𝓁}
+cursor-impl-Database-F-go_to-returns-clause-earlier generics known content fits =
+    let now : World = record { content = content; layout = known.borrow-search.new.layout } in
+    (known.search.ensures.earlier now (rw known.end-self at fits, refl)).0
+
+pub cursor-impl-Database-F-find-returns-clause-row {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-find-returns-clause-row-goal {𝓁}
+cursor-impl-Database-F-find-returns-clause-row generics known content fits good =
+    let now : World = record { content = content; layout = known.borrow-find.new.layout } in
+    let old = known.args.table.old in
+    let step = known.find.result in
+    let bytes = known.args.buffer.new in
+    let size : now.layout.page_size ≡ old.layout.page_size =
+        known.find.ensures.size ∙ ap (λ it. it.page_size) (sym known.layout.ensures.value)
+        ∙ sym known.if-page_size-page_size.is ∙ known.page_size.ensures.value in
+    let kind : old.is_index ≡ false = sym known.is_index.ensures.value ∙ known.if-is_index.is in
+    let finds : IsTable old.layout (disk old.layout.page_size content) old.root
+          → Finds known.args.rowid (whole_tree old.layout (disk old.layout.page_size content) false old.root) step bytes =
+        subst (λ n. IsTable old.layout (disk n content) old.root
+            → Finds known.args.rowid (whole_tree old.layout (disk n content) false old.root) step bytes) size
+          (known.find.ensures.row now (rw known.end-self at fits, refl)) in
+    rw kind (finds good)
+
+pub cursor-impl-Database-F-seek-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-seek-returns-clause-rows-goal {𝓁}
+cursor-impl-Database-F-seek-returns-clause-rows generics known content fits good =
+    let now : World = record { content = content; layout = known.borrow-seek.new.layout } in
+    let old = known.args.table.old in
+    let new = known.args.table.new in
+    let step = known.seek.result in
+    let size : now.layout.page_size ≡ old.layout.page_size =
+        known.seek.ensures.size ∙ ap (λ it. it.page_size) (sym known.layout.ensures.value)
+        ∙ sym known.if-page_size-page_size.is ∙ known.page_size.ensures.value in
+    let kind : old.is_index ≡ false = sym known.is_index.ensures.value ∙ known.if-is_index.is in
+    let seeks : IsTable old.layout (disk old.layout.page_size content) old.root
+          → Seeks known.args.rowid (whole_tree old.layout (disk old.layout.page_size content) false old.root) step
+              (left_on (disk old.layout.page_size content) new) =
+        subst (λ n. IsTable old.layout (disk n content) old.root
+            → Seeks known.args.rowid (whole_tree old.layout (disk n content) false old.root) step (left_on (disk n content) new)) size
+          (known.seek.ensures.rows now (rw known.end-self at fits, refl)) in
+    rw kind
+      (subst (λ (it : Layout).
+          Seeks known.args.rowid (whole_tree old.layout (disk old.layout.page_size content) false old.root) step
+            (left_on (disk it.page_size content) new)) (sym known.seek.ensures.same.0) (seeks good))
+
+-- What it means for the entries that equal the key
+found : (order : List ℕ → Option Ordering) (rows rest : Rows) (step : Option Step) → AreSorted order lowest rows
+    → (AreSorted order lowest rows → Reaches order rows step rest) → HasFound step (equal order rest) (all_equal order rows)
+found order rows rest None sorted reaches = ap (equal order) (sym (reaches sorted)) ∙ search_equal order rows sorted
+found order rows rest (Some Damaged) sorted reaches = reaches sorted
+found order rows rest (Some Failed) sorted reaches = tt
+found order rows rest (Some End) sorted reaches = reaches sorted
+found order rows rest (Some (AtRow _)) sorted reaches = reaches sorted
+
+pub cursor-impl-Database-F-go_to-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-go_to-returns-clause-rows-goal {𝓁}
+cursor-impl-Database-F-go_to-returns-clause-rows generics known content fits sorted =
+    let now : World = record { content = content; layout = known.borrow-search.new.layout } in
+    let old = known.args.index.old in
+    let new = known.args.index.new in
+    let step = known.search.result in
+    let order = generics.K-Wanted.order known.args.key.now in
+    let size : now.layout.page_size ≡ old.layout.page_size =
+        known.search.ensures.size ∙ ap (λ it. it.page_size) (sym known.layout.ensures.value)
+        ∙ sym known.if-page_size-page_size.is ∙ known.page_size.ensures.value in
+    let kind : old.is_index ≡ true = sym known.is_index.ensures.value ∙ known.if-not-is_index.is in
+    let rows : Rows = whole_tree old.layout (disk old.layout.page_size content) true old.root in
+    let all : all_in content old ≡ rows = rw kind refl in
+    let reaches : AreSorted order lowest rows → Reaches order rows step (left_on (disk old.layout.page_size content) new) =
+        subst (λ n. AreSorted order lowest (whole_tree old.layout (disk n content) true old.root)
+            → Reaches order (whole_tree old.layout (disk n content) true old.root) step (left_on (disk n content) new)) size
+          (known.search.ensures.rows now (rw known.end-self at fits, refl)) in
+    let answer : HasFound step (equal order (left_on (disk old.layout.page_size content) new)) (all_equal order rows) =
+        found order rows (left_on (disk old.layout.page_size content) new) step (rw all at sorted) reaches in
+    rw all
+      (subst (λ (it : Layout). HasFound step (equal order (left_on (disk it.page_size content) new)) (all_equal order rows))
+        (sym known.search.ensures.same.0) answer)
+
+-- ---- A cursor
+
+pub cursor-impl-Database-F-give-returns-in-Row-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-give-returns-in-Row-clause-rows-goal {𝓁}
+cursor-impl-Database-F-give-returns-in-Row-clause-rows generics known content fits trusts =
+    let order = generics.K-Wanted.order known.args.key.now in
+    let index = known.in-Through.field-0 in
+    let table = known.in-Through.field-1 in
+    let entry = known.borrow-next_equal-in-Through.new in
+    let rowid = known.in-Some.field-0 in
+    let rest : Rows = equal order (left_in content known.borrow-index-in-Through.new) in
+    let good : IsGood content table = rw known.in-Through.is at trusts in
+    let next : equal order (left_in content index) ≡ row known.in-Row.field-0 entry rest =
+        rw (known.in-Row.is, ← known.end-index)
+          at known.next_equal-in-Through.ensures.rows content (known.find.ensures.earlier content fits) in
+    let is_rowid : rowid_of entry ≡ Some rowid =
+        ap rowid_of (sym known.deref.ensures.value) ∙ sym known.rowid.ensures.value ∙ known.in-Some.is in
+    let finds = rw known.in-Row-find.is at known.find.ensures.row content fits good in
+    let same : all_in content known.borrow-table.new ≡ all_in content table =
+        all_same content table known.borrow-table.new known.find.ensures.same in
+    rw (known.in-Through.is, known.end-cursor, same, next, finds.0)
+      (leads (all_in content table) known.in-Row.field-0 rowid entry known.args.buffer.new rest is_rowid finds.1)
+
+pub cursor-impl-Database-F-give-returns-clause-same {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-give-returns-clause-same-goal {𝓁}
+cursor-impl-Database-F-give-returns-clause-same generics known =
+    elim known.match-cursor.branch [
+      | inl way ↦ rw (way.in-From.is, known.end-cursor, way.cursor-is) way.next.ensures.same
+      | inr (inl way) ↦ rw (way.in-Entries.is, known.end-cursor, way.cursor-is) way.next_equal.ensures.same
+      | inr (inr way) ↦
+        let first = way.in-Through.field-0 in
+        let then = way.borrow-next_equal-in-Through-3.new in
+        let last = way.borrow-index-in-Through.new in
+        let table = way.in-Through.field-1 in
+        let trees : IsSame first last = same_twice first then last way.next_equal-in-Through.ensures.same way.stop.ensures.same in
+        rw (way.in-Through.is, known.end-cursor, way.cursor-is)
+          (elim way.after-match-rowid.branch [
+            | inl one ↦ (trees, one.find.ensures.same)
+            | inr none ↦ (trees, rw none.end-table (refl, refl, refl))
+          ])
+    ]
+
+pub cursor-impl-Database-F-give-returns-clause-rows {𝓁} : ⦃hidden : fs-status-Metadata-read-Hidden {𝓁}⦄
+    → cursor-impl-Database-F-give-returns-clause-rows-goal {𝓁}
+cursor-impl-Database-F-give-returns-clause-rows generics known content fits trusts =
+    let order = generics.K-Wanted.order known.args.key.now in
+    elim known.match-cursor.branch [
+      | inl way ↦
+        rw (way.in-From.is, known.end-cursor, way.cursor-is, way.value-is) (way.next.ensures.rows content fits)
+      | inr (inl way) ↦
+        rw (way.in-Entries.is, known.end-cursor, way.cursor-is, way.value-is) (way.next_equal.ensures.rows content fits)
+      | inr (inr way) ↦
+        let index = way.in-Through.field-0 in
+        let table = way.in-Through.field-1 in
+        let after = way.borrow-index-in-Through.new in
+        let entry = way.borrow-next_equal-in-Through.new in
+        let rest : Rows = equal order (left_in content way.borrow-next_equal-in-Through-3.new) in
+        let good : IsGood content table = rw way.in-Through.is at trusts in
+        let is_rowid : rowid_of entry ≡ way.rowid.result =
+            ap rowid_of (sym way.deref.ensures.value) ∙ sym way.rowid.ensures.value in
+        let next : (in_file : Fits (generics.F-Logged.file way.borrow-next_equal-in-Through-2.new.pager.reader.file) content)
+              → equal order (left_in content index) ≡ row way.in-Row.field-0 entry rest =
+            λ in_file. rw way.in-Row.is at way.next_equal-in-Through.ensures.rows content in_file in
+        let lost : led_to (all_in content table) (equal order (left_in content index)) ≡ damaged =
+            elim way.after-match-rowid.branch [
+              | inl one ↦
+                let finds = one.find.ensures.row content fits good in
+                let rowid = one.in-Some.field-0 in
+                let none : record_at rowid (all_in content table) ≡ None =
+                    elim one.in_default-find.is [
+                      | inl end ↦ rw end.is at finds
+                      | inr bad ↦ absurd (rw bad.is at finds)
+                    ] in
+                rw (next (one.find.ensures.earlier content fits))
+                  (no_row (all_in content table) way.in-Row.field-0 rowid entry rest (is_rowid ∙ one.in-Some.is) none)
+              | inr none ↦
+                rw (next (rw none.end-self at fits))
+                  (no_rowid (all_in content table) way.in-Row.field-0 entry rest (is_rowid ∙ none.in-None.is))
+            ] in
+        let ended : left_in content after ≡ whole = way.stop.ensures.rows (disk after.layout.page_size content) in
+        rw (way.in-Through.is, known.end-cursor, way.cursor-is, way.value-is, ended) (lost, refl)
+    ]

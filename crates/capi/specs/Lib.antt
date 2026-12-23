@@ -1,10 +1,24 @@
 -- What the C interface says of a row's columns, and how reading ends
 
-from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.batch.types use Damaged, End, Ending, Failed, Full
+pub mod Endings
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌
+from Rattle.batch.types use Ending
+from Rattle.btree.specs use AreSorted, Rows as TableRows, lowest
+from Rattle.btree.types use Damaged, End, Failed, Row as AtRow, Step
+from Rattle.capi.specs.Endings use damaged, failed, full
+from Rattle.capi.types use Rows
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.database.specs use
+    IsAlike, IsGood, IsGoodTable, IsSorted, Trusts, entries_in, found_in, rows_for, rows_left
+from Rattle.database.types use Entries, From, Through, cursor-Cursor as Cursor
+from Rattle.keys.specs use order_for
+from Rattle.keys.types use Binary, Collation, NoCase, Order, RTrim
 from Rattle.rowcodec.specs use encode, longest
 from Rattle.rowcodec.types use Blob, Integer, Null, Real, Text, Value
-from RattleGenerated.Prelude use List, [], cond, leb, length, pos, ℤ, ◌∷◌
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, eqb, leb, length, pos, ℤ, ⊤, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+
+pub from Rattle.capi.specs.Endings use *
 
 -- A column that the row doesn't have is NULL.
 abbrev pub at : (column : ℕ) → List Value → Value
@@ -47,9 +61,66 @@ abbrev pub size : List Value → ℕ
 size [] = 0
 size (value ∷ row) = cond (leb (length (encode (value ∷ row))) longest) (length (encode (value ∷ row))) 0
 
--- The numbers of SQLITE_ROW, SQLITE_DONE, SQLITE_CORRUPT and SQLITE_IOERR
-abbrev pub status : Ending → ℕ
-status Full = 100
-status End = 101
-status Damaged = 11
-status Failed = 10
+-- ---- Rows that are looked up
+
+-- What is still to be read
+abbrev pub left : (content : List ℕ) → Rows → TableRows
+left content it = rows_left content (order_for it.key it.orders) it.cursor
+
+-- What a full scan finds for a key.
+abbrev pub all : (content : List ℕ) → (key : List ℕ) → Rows → TableRows
+all content key it = rows_for content (order_for key it.orders) it.cursor
+
+-- Whether later calls still go through the same trees, and compare and read the same columns.
+abbrev pub IsForSame : (old new : Rows) → Type 0
+IsForSame old new = IsAlike old.cursor new.cursor × (new.columns ≡ old.columns) × (new.orders ≡ old.orders)
+
+-- Whether these are all rows of a table that is in order.
+abbrev pub IsInTable : (content : List ℕ) → Rows → Type 0
+IsInTable content it = elim it.cursor [ From scan ↦ IsGood content scan | Entries _ ↦ ⊥ | Through _ _ _ ↦ ⊥ ]
+
+-- The answer to a call that goes to a rowid: 100 if the table has it, 101 if not.
+abbrev pub answer : Step → ℕ
+answer (AtRow _) = 100
+answer End = 101
+answer Damaged = 11
+answer Failed = 10
+
+-- After either of these there may be rows to read.
+abbrev pub ending : Step → Ending
+ending (AtRow _) = full
+ending End = full
+ending Damaged = damaged
+ending Failed = failed
+
+abbrev pub collation_of : ℕ → Option Collation
+collation_of zero = Some Binary
+collation_of (suc zero) = Some NoCase
+collation_of (suc (suc zero)) = Some RTrim
+collation_of (suc (suc (suc _))) = None
+
+-- The orders that these bytes stand for
+abbrev pub orders_of : List ℕ → Option (List Order)
+orders_of [] = Some []
+orders_of (first ∷ rest) =
+    elim (collation_of (first / 2)) [
+      | None ↦ None
+      | Some collation ↦
+        elim (orders_of rest) [
+          | None ↦ None
+          | Some others ↦ Some (record { collation = collation; is_descending = eqb (first % 2) 1 } ∷ others)
+        ]
+    ]
+
+-- Orders that were found, and then the others.
+abbrev pub behind : List Order → Option (List Order) → Option (List Order)
+behind _ None = None
+behind found (Some others) = Some (found ++ others)
+
+-- What a cursor will find by a search: the entries of this index, or the rows of this table that they lead to. The table has
+-- to be in order, if there is one.
+abbrev pub LooksIn : (content : List ℕ) → Cursor → (index table : ℕ) → Type 0
+LooksIn content cursor index table =
+    ((order : List ℕ → Option Ordering) → rows_for content order cursor ≡ found_in content order index table)
+    × ((order : List ℕ → Option Ordering) → AreSorted order lowest (entries_in content index) → IsSorted content order cursor)
+    × ((table ≡ 0) ⊎ IsGoodTable content table → Trusts content cursor)

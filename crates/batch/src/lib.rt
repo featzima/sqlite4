@@ -3,12 +3,12 @@
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use database::{Database, Scan, Step};
+use database::{Cursor, Database, Step, Wanted};
 use rowcodec::{Value, Values, read_to};
 use std::fs::logged::Logged;
 
 ghost { from Rattle.batch.types use Batch as BatchValue };
-ghost { from Rattle.database.specs use left_in };
+ghost { from Rattle.database.specs use IsAlike, Trusts, rows_left };
 ghost { from Rattle.database.types use Row };
 ghost { from Rattle.rowcodec.specs use decode };
 ghost { from Rattle.rowcodec.types use Value };
@@ -46,6 +46,8 @@ fn head(kind: u64, size: usize) -> i64
 
 impl<'a> Values<'a> for Batch {
     ghost has = { specs.Has };
+    ghost Fixed = { ⊤ };
+    ghost fixed = { λ _. tt };
 
     #[inline]
     #[total]
@@ -112,26 +114,36 @@ impl Batch {
         true
     }
 
-    /// Replaces the batch by the next rows of a table, until its numbers or its bytes take this much memory. A row is its
-    /// rowid, then the first `columns` of its record, and then how many of those the record has. The others are NULL.
-    pub fn read<F: Logged>(&mut self, database: &mut Database<F>, scan: &mut Scan, columns: usize, enough: usize) -> Ending
+    /// Replaces the batch by the next rows of a cursor, until its numbers or its bytes take this much memory. A row is its
+    /// rowid, then the first `columns` of its record, and then how many of those the record has. The others are NULL. The
+    /// buffer is for a record.
+    pub fn read<F: Logged, K: Wanted>(
+        &mut self,
+        database: &mut Database<F>,
+        cursor: &mut Cursor,
+        key: &K,
+        columns: usize,
+        enough: usize,
+        record: &mut Vec<u8>,
+    ) -> Ending
         ensures earlier {
             (content : List ℕ) → Fits (F-Logged.file database.new.pager.reader.file) content
             → Fits (F-Logged.file database.old.pager.reader.file) content
         }
+        ensures same { IsAlike cursor.old cursor.new }
         ensures rows {
             (added : List Row) × (values : List Value)
             × (specs.values_of columns added ≡ Some values) × specs.Has self.new values
-            × ((content : List ℕ) → Fits (F-Logged.file database.new.pager.reader.file) content
-               → specs.Ends columns result (left_in content scan.old) added (left_in content scan.new))
+            × ((content : List ℕ) → Fits (F-Logged.file database.new.pager.reader.file) content → Trusts content cursor.old
+               → specs.Ends columns result (rows_left content (K-Wanted.order key.now) cursor.old) added
+                   (rows_left content (K-Wanted.order key.now) cursor.new))
         }
     {
         self.clear();
-        let mut record = Vec::new();
         loop {
-            match database.next(scan, &mut record) {
+            match database.give(cursor, key, record) {
                 Step::Row(rowid) => {
-                    if !self.add_row(rowid, &record, columns) {
+                    if !self.add_row(rowid, record, columns) {
                         return Ending::Damaged;
                     }
                 }

@@ -1,28 +1,28 @@
-//! A page of a table's B-tree.
+//! A page of a B-tree.
 
-use crate::{HEADER, Layout, Node, read_16, read_32};
+use crate::{Cell, HEADER, Item, Layout, Node, cell, read_16, read_32};
 
-/// Reads the start of a page. None if it isn't a page of a table, or has more cells than any page can.
+/// Reads the start of a page. None if it isn't a page of a B-tree, or has more cells than any page can.
 #[inline]
 pub fn node(layout: &Layout, number: u32, bytes: &[u8]) -> Option<Node>
     requires { length bytes.now ≡ layout.now.page_size }
     ensures { result ≡ specs.node layout.now number bytes.now }
     ensures fits {
         (node : types.Node) → result ≡ Some node
-        → (8 ≤ node.places) × (node.places + 2 * node.count ≤ layout.now.page_size)
+        → (8 ≤ node.places) × (node.places + 2 * node.count ≤ layout.now.page_size) × (6 * node.count + 8 ≤ layout.now.page_size)
     }
 {
     let start = if number == 1 { HEADER } else { 0 };
     let kind = bytes[start];
-    if kind != 13 && kind != 5 {
+    if kind != 13 && kind != 10 && kind != 5 && kind != 2 {
         return None;
     }
     let count = read_16(bytes, start + 3);
     if count > (layout.page_size - 8) / 6 {
         return None;
     }
-    let is_leaf = kind == 13;
-    Some(Node { is_leaf, count, places: if is_leaf { start + 8 } else { start + 12 } })
+    let is_leaf = kind >= 10;
+    Some(Node { is_leaf, is_index: kind == 10 || kind == 2, count, places: if is_leaf { start + 8 } else { start + 12 } })
 }
 
 /// Where a cell starts. Like SQLite, this ignores the bits that no place on the page needs.
@@ -45,4 +45,58 @@ pub fn child(layout: &Layout, node: &Node, bytes: &[u8], index: usize) -> u32
 {
     let start = if index < node.count { pointer(layout, node, bytes, index) } else { node.places - 4 };
     if start + 4 <= layout.page_size { read_32(bytes, start) } else { 0 }
+}
+
+/// How many items a page has.
+#[inline]
+pub fn items(node: &Node) -> usize
+    requires { node.now.count < 2 ^ 32 }
+    ensures { result ≡ specs.items node.now }
+{
+    if node.is_leaf {
+        node.count
+    } else if node.is_index {
+        2 * node.count + 1
+    } else {
+        node.count + 1
+    }
+}
+
+/// One of them. In an index, there is an entry between two children.
+///
+/// This and `cell` run for each row. clang wouldn't build them into the loops by itself, which would cost up to a third of
+/// the time.
+#[inline(always)]
+pub fn item(layout: &Layout, node: &Node, bytes: &[u8], index: usize) -> Item
+    requires { length bytes.now ≡ layout.now.page_size }
+    requires node { (4 ≤ node.now.places) × (node.now.places + 2 * node.now.count ≤ layout.now.page_size) }
+    requires index { index < specs.items node.now }
+    ensures { result ≡ specs.item layout.now node.now bytes.now index }
+    ensures fits { (cell : types.Cell) → result ≡ types.Entry cell → specs.Fits layout.now cell }
+{
+    if node.is_leaf {
+        return entry(cell(layout, node.is_index, bytes, pointer(layout, node, bytes, index)));
+    }
+    if !node.is_index {
+        return Item::Child(child(layout, node, bytes, index));
+    }
+    if index % 2 == 0 {
+        return Item::Child(child(layout, node, bytes, index / 2));
+    }
+    // The number of the child before it comes first.
+    let start = pointer(layout, node, bytes, index / 2) + 4;
+    if start > layout.page_size {
+        return Item::Lost;
+    }
+    entry(cell(layout, true, bytes, start))
+}
+
+#[inline]
+fn entry(cell: Option<Cell>) -> Item
+    ensures { result ≡ specs.entry cell }
+{
+    match cell {
+        Some(cell) => Item::Entry(cell),
+        None => Item::Lost,
+    }
 }

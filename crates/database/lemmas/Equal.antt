@@ -1,0 +1,54 @@
+-- In a sorted index, the entries that equal a key are next to each other.
+
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.btree.specs use AreSorted, Rows, damaged, from_place, is_lower, row, whole
+from Rattle.btree.specs.Lemmas.Sorted use first_of
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, rank
+from Rattle.database.specs use all_equal, equal
+from RattleGenerated.Prelude use List, Option, Some, refl, ℤ, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+mod _ (order : List ℕ → Option Ordering) where
+  -- Behind a greater one there are only greater ones.
+  none_behind : (rows : Rows) → AreSorted order Greater rows → all_equal order rows ≡ whole
+  none_behind whole _ = refl
+  none_behind damaged never = absurd never
+  none_behind (row rowid entry rest) sorted =
+      let (it, is, most, behind) = first_of order Greater rowid entry rest sorted in
+      by it is most behind (none_behind rest)
+    where
+      by : (it : Ordering) → order entry ≡ Some it → 2 ≤ rank it → AreSorted order it rest
+          → (AreSorted order Greater rest → all_equal order rest ≡ whole)
+          → all_equal order (row rowid entry rest) ≡ whole
+      by Less _ never _ _ = absurd (omega only (never))
+      by Equal _ never _ _ = absurd (omega only (never))
+      by Greater is _ behind again = rw is (again behind)
+
+  equal_first : (rows : Rows) → AreSorted order Equal rows → equal order rows ≡ all_equal order rows
+  equal_first whole _ = refl
+  equal_first damaged never = absurd never
+  equal_first (row rowid entry rest) sorted =
+      let (it, is, most, behind) = first_of order Equal rowid entry rest sorted in
+      by it is most behind (equal_first rest)
+    where
+      by : (it : Ordering) → order entry ≡ Some it → 1 ≤ rank it → AreSorted order it rest
+          → (AreSorted order Equal rest → equal order rest ≡ all_equal order rest)
+          → equal order (row rowid entry rest) ≡ all_equal order (row rowid entry rest)
+      by Less _ never _ _ = absurd (omega only (never))
+      by Equal is _ behind again = rw is (ap (row rowid entry) (again behind))
+      by Greater is _ behind _ = rw is (sym (none_behind rest behind))
+
+  pub search_equal : (rows : Rows) → AreSorted order Less rows
+      → equal order (from_place (is_lower order) rows) ≡ all_equal order rows
+  search_equal whole _ = refl
+  search_equal damaged never = absurd never
+  search_equal (row rowid entry rest) sorted =
+      let (it, is, most, behind) = first_of order Less rowid entry rest sorted in
+      by it is behind (search_equal rest)
+    where
+      by : (it : Ordering) → order entry ≡ Some it → AreSorted order it rest
+          → (AreSorted order Less rest → equal order (from_place (is_lower order) rest) ≡ all_equal order rest)
+          → equal order (from_place (is_lower order) (row rowid entry rest)) ≡ all_equal order (row rowid entry rest)
+      by Less is behind again = rw is (again behind)
+      by Equal is behind _ = rw (is, is) (ap (row rowid entry) (equal_first rest behind))
+      by Greater is behind _ = rw (is, is) (sym (none_behind rest behind))

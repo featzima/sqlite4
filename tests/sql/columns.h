@@ -1,4 +1,4 @@
-/* How the command `columns` prints what a CREATE TABLE says. sqlite.c, beside this file, and tests/calls/tables.c include
+/* How the command `columns` prints what a CREATE TABLE says, and a CREATE INDEX. sqlite.c, beside this file, and tests/calls/tables.c include
 ** it, so that their answers can only differ in what they read. */
 #include <stdint.h>
 #include <stdio.h>
@@ -41,3 +41,10 @@ static void print_column(const uint8_t *name, size_t name_size, const uint8_t *t
   putchar("0ntb?"[kind]);
   if( kind==1 ) print_number(text, text_size); else print_hex(text, text_size);
 }
+
+/* What an index sorts by. */
+static void begin_index(int is_primary){ printf(is_primary ? " [p" : " ["); }
+static void print_sorted(int column, int collation, int is_descending){
+  printf(" %d%s%s", column, (const char*[]){ "", "nc", "rt", "?" }[collation], is_descending ? "-" : "");
+}
+static void end_index(void){ putchar(']'); }

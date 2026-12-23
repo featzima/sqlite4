@@ -15,7 +15,7 @@ from std.List use append-nil
 from std.Path use ap, subst, sym, ◌∙◌
 
 -- A range of a slice, as the specification takes it.
-range : (bytes : List ℕ) (start end size : ℕ) → end ≡ start + size → drop start (take end bytes) ≡ take size (drop start bytes)
+pub range : (bytes : List ℕ) (start end size : ℕ) → end ≡ start + size → drop start (take end bytes) ≡ take size (drop start bytes)
 range bytes start end size is =
     let same : end - start ≡ size = omega only is in
     drop-take start end bytes ∙ ap (λ n. take n (drop start bytes)) same

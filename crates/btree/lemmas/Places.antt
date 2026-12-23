@@ -23,6 +23,20 @@ pub set-last : (init : List Place) (last new : Place) → set (init ++ [ last ])
 set-last [] last new = refl
 set-last (place ∷ rest) last new = ap (λ it. place ∷ it) (set-last rest last new)
 
+at_last : (init : List Place) (last : Place) → get_elem? (init ++ [ last ]) (length init) ≡ Some last
+at_last [] last = refl
+at_last (place ∷ rest) last = at_last rest last
+
+pub the_last : (places init : List Place) (last found : Place) (depth : ℕ)
+    → places ≡ init ++ [ last ] → length places ≡ depth → get_elem? places (depth - 1) ≡ Some found
+    → (found ≡ last) × (length init ≡ depth - 1)
+the_last places init last found depth split is there =
+    let size : length init ≡ depth - 1 = omega only (is, ap length split, length-append init [ last ]) in
+    let here : get_elem? (init ++ [ last ]) (length init) ≡ Some found =
+        ap (λ n. get_elem? (init ++ [ last ]) n) size ∙ ap (λ it. get_elem? it (depth - 1)) (sym split) ∙ there in
+    let both : Some found ≡ Some last = sym here ∙ at_last init last in
+    (cc only both, size)
+
 pub sound-append : (init : List Place) (last : Place)
     → AreSound init → 0 < last.number → last.next + 2 ≤ width → AreSound (init ++ [ last ])
 sound-append [] last sound there small = (there, small, tt)
